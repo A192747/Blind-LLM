@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Checks the configured provider credentials at startup and exposes the result
@@ -80,6 +81,7 @@ public class ProviderHealthService {
                         latencyMs,
                         Instant.now(),
                         List.of(),
+                        Map.of(),
                         error
                 );
                 log.warn("Provider health: DOWN (HTTP {}, {} ms) — {}",
@@ -92,6 +94,8 @@ public class ProviderHealthService {
             }
 
             List<String> models = parseModels(response.body());
+            Map<String, ProviderHealth.ModelLimits> modelLimits =
+                    upstreamClient.geminiModelLimits(properties.getStartupCheck().getTimeout());
             current = new ProviderHealth(
                     "UP",
                     baseUrl,
@@ -100,10 +104,11 @@ public class ProviderHealthService {
                     latencyMs,
                     Instant.now(),
                     models,
+                    modelLimits,
                     null
             );
-            log.info("Provider health: UP (HTTP {}, {} ms, {} model(s))",
-                    response.status().value(), latencyMs, models.size());
+            log.info("Provider health: UP (HTTP {}, {} ms, {} model(s), {} model limit(s))",
+                    response.status().value(), latencyMs, models.size(), modelLimits.size());
             if (models.isEmpty()) {
                 log.warn("Provider returned an empty model list from /models");
             } else {
@@ -122,6 +127,7 @@ public class ProviderHealthService {
                     latencyMs,
                     Instant.now(),
                     List.of(),
+                    Map.of(),
                     truncate(error)
             );
             log.error("Provider health: DOWN ({} ms) — {}", latencyMs, truncate(error));

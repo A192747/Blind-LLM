@@ -75,6 +75,85 @@ class AnonymizerServiceTest {
     }
 
     @Test
+    void anonymizesEveryMatchInOneText() {
+        String original = "Первый: a@b.com. Второй: c@d.com. Третий: e@f.com.";
+
+        String anonymized = anonymizerService.anonymize(original);
+
+        assertThat(anonymized)
+                .doesNotContain("a@b.com")
+                .doesNotContain("c@d.com")
+                .doesNotContain("e@f.com");
+        assertThat(anonymized.split("\\{\\{EMAIL_", -1).length - 1).isEqualTo(3);
+        assertThat(anonymizerService.deanonymize(anonymized)).isEqualTo(original);
+    }
+
+    @Test
+    void anonymizesEveryOccurrenceOfTheSameValueInOneText() {
+        String original = "a@b.com и снова a@b.com, ещё раз a@b.com.";
+
+        String anonymized = anonymizerService.anonymize(original);
+
+        assertThat(anonymized).doesNotContain("a@b.com");
+        assertThat(anonymized.split("\\{\\{EMAIL_", -1).length - 1).isEqualTo(3);
+        assertThat(anonymizerService.deanonymize(anonymized)).isEqualTo(original);
+    }
+
+    @Test
+    void anonymizesMultipleValuesOfDifferentRulesInOneText() {
+        String original = """
+                Иван Петров, карта 4111 1111 1111 1111 и 5555 5555 5555 4444,
+                email ivan@example.com и maria@example.com, тел. +7 999 123-45-67 и +7 999 765-43-21.
+                Мария Сидорова.
+                """;
+
+        String anonymized = anonymizerService.anonymize(original);
+
+        assertThat(anonymized.split("\\{\\{CARD_", -1).length - 1).isEqualTo(2);
+        assertThat(anonymized.split("\\{\\{EMAIL_", -1).length - 1).isEqualTo(2);
+        assertThat(anonymized.split("\\{\\{PHONE_", -1).length - 1).isEqualTo(2);
+        assertThat(anonymized.split("\\{\\{PERSON_", -1).length - 1).isEqualTo(2);
+        assertThat(anonymizerService.deanonymize(anonymized)).isEqualTo(original);
+    }
+
+    @Test
+    void anonymizesBothPeopleInTheReportedSentence() {
+        String original = "Иван Петров и Мария Сидорова ходят на танцы вместе по средам";
+
+        String anonymized = anonymizerService.anonymize(original);
+
+        assertThat(anonymized)
+                .doesNotContain("Иван Петров")
+                .doesNotContain("Мария Сидорова")
+                .contains("{{PERSON_1}}")
+                .contains("{{PERSON_2}}");
+        assertThat(anonymizerService.deanonymize(anonymized)).isEqualTo(original);
+    }
+
+    @Test
+    void anonymizesSidorovaSpellingVariantFromTheReportedText() {
+        String original = "Иван Петров и Мария Сидророва ходят на танцы вместе по средам";
+
+        String anonymized = anonymizerService.anonymize(original);
+
+        assertThat(anonymized)
+                .doesNotContain("Иван Петров")
+                .doesNotContain("Мария Сидророва")
+                .contains("{{PERSON_1}}")
+                .contains("{{PERSON_2}}");
+        assertThat(anonymizerService.deanonymize(anonymized)).isEqualTo(original);
+    }
+
+    @Test
+    void restoresEveryPlaceholderInOneAnswer() {
+        String original = "a@b.com, c@d.com, e@f.com";
+        String anonymized = anonymizerService.anonymize(original);
+
+        assertThat(anonymizerService.deanonymize(anonymized + " / " + anonymized))
+                .isEqualTo(original + " / " + original);
+    }
+
+    @Test
     void reusesTheSamePlaceholderForRepeatedValues() {
         String first = anonymizerService.anonymize("Иван Петров пишет письмо.");
         String second = anonymizerService.anonymize("Ответ: снова Иван Петров.");

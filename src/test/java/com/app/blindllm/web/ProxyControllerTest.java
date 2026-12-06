@@ -109,7 +109,7 @@ class ProxyControllerTest {
     void sendsOnlyPlaceholdersUpstreamAndRestoresTheAnswer() throws Exception {
         upstreamServer.expect(requestTo(UPSTREAM + "/v1/chat/completions"))
                 .andExpect(method(HttpMethod.POST))
-                .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer client-token"))
+                .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer config-key"))
                 .andExpect(jsonPath("$.stream").value(false))
                 .andExpect(jsonPath("$.messages[0].role").value("system"))
                 .andExpect(jsonPath("$.messages[0].content", containsString("Preserve all placeholders")))
@@ -246,6 +246,84 @@ class ProxyControllerTest {
     }
 
     @Test
+    void anonymizesAndRestoresEveryPersonInsideToolCallArguments() throws Exception {
+        upstreamServer.expect(requestTo(UPSTREAM + "/v1/chat/completions"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.messages[1].tool_calls[0].function.arguments",
+                        containsString("{{PERSON_1}}")))
+                .andExpect(jsonPath("$.messages[1].tool_calls[0].function.arguments",
+                        containsString("{{PERSON_2}}")))
+                .andExpect(jsonPath("$.messages[1].tool_calls[0].function.arguments",
+                        not(containsString("Иван Петров"))))
+                .andExpect(jsonPath("$.messages[1].tool_calls[0].function.arguments",
+                        not(containsString("Мария Сидророва"))))
+                .andRespond(withSuccess("""
+                        {
+                          "id": "chatcmpl-tool",
+                          "object": "chat.completion",
+                          "created": 1700000003,
+                          "model": "test-model",
+                          "choices": [
+                            {
+                              "index": 0,
+                              "message": {
+                                "role": "assistant",
+                                "content": null,
+                                "tool_calls": [
+                                  {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                      "name": "write",
+                                      "arguments": "{\\"content\\":\\"{{PERSON_1}} и {{PERSON_2}} ходят на танцы вместе по средам\\"}"
+                                    }
+                                  }
+                                ]
+                              },
+                              "finish_reason": "tool_calls"
+                            }
+                          ]
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        mockMvc.perform(post("/v1/chat/completions")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "model": "test-model",
+                                  "messages": [
+                                    {
+                                      "role": "assistant",
+                                      "content": null,
+                                      "tool_calls": [
+                                        {
+                                          "id": "call_0",
+                                          "type": "function",
+                                          "function": {
+                                            "name": "write",
+                                            "arguments": "{\\"content\\":\\"Иван Петров и Мария Сидророва ходят на танцы вместе по средам\\"}"
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath(
+                        "$.choices[0].message.tool_calls[0].function.arguments",
+                        containsString("Иван Петров")))
+                .andExpect(MockMvcResultMatchers.jsonPath(
+                        "$.choices[0].message.tool_calls[0].function.arguments",
+                        containsString("Мария Сидророва")))
+                .andExpect(MockMvcResultMatchers.jsonPath(
+                        "$.choices[0].message.tool_calls[0].function.arguments",
+                        not(containsString("{{PERSON_"))));
+
+        upstreamServer.verify();
+    }
+
+    @Test
     void forwardsModelsRequestAndUsesConfiguredApiKey() throws Exception {
         String modelsJson = """
                 {"object":"list","data":[{"id":"test-model","object":"model"}]}
@@ -261,6 +339,112 @@ class ProxyControllerTest {
                 .andExpect(content().json(modelsJson));
 
         upstreamServer.verify();
+    }
+
+    @Test
+    void supportsOpenAiPathsWithoutV1Prefix() throws Exception {
+        upstreamServer.expect(requestTo(UPSTREAM + "/v1/chat/completions"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess(UPSTREAM_RESPONSE, MediaType.APPLICATION_JSON));
+        upstreamServer.expect(requestTo(UPSTREAM + "/v1/models"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("""
+                        {"object":"list","data":[{"id":"test-model","object":"model"}]}
+                        """, MediaType.APPLICATION_JSON));
+
+        mockMvc.perform(post("/chat/completions")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"model":"test-model","messages":[{"role":"user","content":"Contact a@b.com and Иван Петров."}]}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.choices[0].message.content")
+                        .value("Your email is a@b.com and your name is Иван Петров."));
+
+        mockMvc.perform(get("/models"))
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.data[0].id").value("test-model"));
+
+        upstreamServer.verify();
+    }
+
+    @Test
+    void dropsRequestFieldsUnsupportedByTheProvider() throws Exception {
+        upstreamServer.expect(requestTo(UPSTREAM + "/v1/chat/completions"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.store").doesNotExist())
+                .andExpect(jsonPath("$.messages[1].content", containsString("{{EMAIL_1}}")))
+                .andRespond(withSuccess(UPSTREAM_RESPONSE, MediaType.APPLICATION_JSON));
+
+        mockMvc.perform(post("/v1/chat/completions")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "model":"test-model",
+                                  "store":false,
+                                  "messages":[{"role":"user","content":"Contact a@b.com and Иван Петров."}]
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.choices[0].message.content")
+                        .value("Your email is a@b.com and your name is Иван Петров."));
+
+        upstreamServer.verify();
+    }
+
+    @Test
+    void exposesProviderModelsAsOllamaTags() throws Exception {
+        String modelsJson = """
+                {
+                  "object": "list",
+                  "data": [
+                    {"id": "gemini-2.5-flash", "object": "model"},
+                    {"id": "gemini-2.5-pro", "object": "model"}
+                  ]
+                }
+                """;
+        upstreamServer.expect(requestTo(UPSTREAM + "/v1/models"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(modelsJson, MediaType.APPLICATION_JSON));
+
+        mockMvc.perform(post("/api/health/check"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/tags"))
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.models.length()").value(2))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.models[0].name").value("gemini-2.5-flash"))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.models[0].model").value("gemini-2.5-flash"))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.models[0].details.format").value("openai"));
+
+        mockMvc.perform(get("/api/version"))
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.version").value("blind-llm"));
+
+        mockMvc.perform(post("/api/show")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"gemini-2.5-flash"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.details.format").value("openai"))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.model_info['general.name']")
+                        .value("gemini-2.5-flash"))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.model_info['general.context_length']")
+                        .value(200000))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.model_info['general.max_output_length']")
+                        .value(32768))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.capabilities[0]").value("completion"))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.capabilities[1]").value("tools"));
+
+        upstreamServer.verify();
+    }
+
+    @Test
+    void returnsJson404ForUnknownEndpoints() throws Exception {
+        mockMvc.perform(get("/definitely-not-an-endpoint"))
+                .andExpect(status().isNotFound())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.error.type").value("not_found_error"));
     }
 
     @Test
@@ -317,6 +501,55 @@ class ProxyControllerTest {
                                 """))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(MockMvcResultMatchers.jsonPath("$.error.message").value("rate limited"));
+
+        upstreamServer.verify();
+    }
+
+    @Test
+    void anonymizesEveryMatchingValueInAMessage() throws Exception {
+        upstreamServer.expect(requestTo(UPSTREAM + "/v1/chat/completions"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.messages[1].content", not(containsString("first@example.com"))))
+                .andExpect(jsonPath("$.messages[1].content", not(containsString("second@example.com"))))
+                .andExpect(jsonPath("$.messages[1].content", not(containsString("third@example.com"))))
+                .andExpect(jsonPath("$.messages[1].content", containsString("{{EMAIL_1}}")))
+                .andExpect(jsonPath("$.messages[1].content", containsString("{{EMAIL_2}}")))
+                .andExpect(jsonPath("$.messages[1].content", containsString("{{EMAIL_3}}")))
+                .andRespond(withSuccess("""
+                        {
+                          "id": "chatcmpl-multiple",
+                          "object": "chat.completion",
+                          "created": 1700000003,
+                          "model": "test-model",
+                          "choices": [
+                            {
+                              "index": 0,
+                              "message": {
+                                "role": "assistant",
+                                "content": "{{EMAIL_1}}, {{EMAIL_2}}, {{EMAIL_3}}"
+                              },
+                              "finish_reason": "stop"
+                            }
+                          ]
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        mockMvc.perform(post("/v1/chat/completions")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "model": "test-model",
+                                  "messages": [
+                                    {
+                                      "role": "user",
+                                      "content": "first@example.com, second@example.com, third@example.com"
+                                    }
+                                  ]
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.choices[0].message.content")
+                        .value("first@example.com, second@example.com, third@example.com"));
 
         upstreamServer.verify();
     }

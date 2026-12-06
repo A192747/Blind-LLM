@@ -10,7 +10,6 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -118,36 +117,30 @@ public class AnonymizerService {
     private String applyRule(String text, CompiledRule rule) {
         boolean[] protectedCharacters = placeholderMask(text);
         Matcher matcher = rule.pattern().matcher(text);
-        List<RuleMatch> matches = new ArrayList<>();
+        StringBuilder result = new StringBuilder(text.length());
+        int copiedUntil = 0;
+        boolean replaced = false;
 
         while (matcher.find()) {
             int start = matcher.start();
             int end = matcher.end();
-            if (start == end) {
+            if (start == end || overlapsProtected(start, end, protectedCharacters)) {
                 continue;
             }
-            if (overlapsProtected(start, end, protectedCharacters)) {
-                continue;
-            }
-            matches.add(new RuleMatch(start, end, matcher.group()));
+
+            // Copy the untouched text before this match, then append its placeholder.
+            // Matches are visited left-to-right, so every occurrence is replaced and
+            // placeholder numbering follows the order they appear in the text.
+            result.append(text, copiedUntil, start);
+            result.append(getOrCreatePlaceholder(matcher.group(), rule.name(), rule.placeholderPrefix()));
+            copiedUntil = end;
+            replaced = true;
         }
 
-        if (matches.isEmpty()) {
+        if (!replaced) {
             return text;
         }
-
-        // Allocate placeholders left-to-right so numbering follows the text order,
-        // then replace right-to-left so earlier offsets stay valid.
-        List<String> placeholders = new ArrayList<>(matches.size());
-        for (RuleMatch match : matches) {
-            placeholders.add(getOrCreatePlaceholder(match.value(), rule.name(), rule.placeholderPrefix()));
-        }
-
-        StringBuilder result = new StringBuilder(text);
-        for (int i = matches.size() - 1; i >= 0; i--) {
-            RuleMatch match = matches.get(i);
-            result.replace(match.start(), match.end(), placeholders.get(i));
-        }
+        result.append(text, copiedUntil, text.length());
         return result.toString();
     }
 
@@ -255,9 +248,6 @@ public class AnonymizerService {
     }
 
     private record CompiledRule(long id, String name, String placeholderPrefix, int priority, Pattern pattern) {
-    }
-
-    private record RuleMatch(int start, int end, String value) {
     }
 
     private record MappingKey(String originalValue, String ruleName) {

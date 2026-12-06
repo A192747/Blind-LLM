@@ -22,6 +22,8 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @RestController
@@ -50,7 +52,7 @@ public class ProxyController {
     }
 
     @PostMapping(
-            path = "/v1/chat/completions",
+            path = {"/v1/chat/completions", "/chat/completions"},
             consumes = MediaType.APPLICATION_JSON_VALUE
     )
     public ResponseEntity<?> chatCompletions(
@@ -68,6 +70,7 @@ public class ProxyController {
         outbound.put("stream", false);
         // stream_options is only valid together with stream=true.
         outbound.remove("stream_options");
+        dropUnsupportedFields(outbound);
 
         if (properties.isInjectSystemInstruction()) {
             injectSystemInstruction(outbound);
@@ -108,7 +111,7 @@ public class ProxyController {
                 .body(response);
     }
 
-    @GetMapping("/v1/models")
+    @GetMapping({"/v1/models", "/models"})
     public ResponseEntity<String> models(
             @RequestHeader(name = HttpHeaders.AUTHORIZATION, required = false) String authorization) {
         UpstreamResponse upstream = upstreamClient.models(authorization);
@@ -122,6 +125,14 @@ public class ProxyController {
         return ResponseEntity.status(upstream.status())
                 .contentType(contentType)
                 .body(upstream.body());
+    }
+
+    private void dropUnsupportedFields(ObjectNode request) {
+        for (String field : properties.getUpstream().getDropRequestFields()) {
+            if (field != null && !field.isBlank()) {
+                request.remove(field.trim());
+            }
+        }
     }
 
     private void injectSystemInstruction(ObjectNode request) {
@@ -173,30 +184,26 @@ public class ProxyController {
 
     private void anonymizeMessageContent(ObjectNode message) {
         JsonNode content = message.get("content");
-        if (content == null || content.isNull()) {
-            return;
-        }
-
-        if (content.isString()) {
-            message.put("content", anonymizerService.anonymize(content.asString()));
-            return;
-        }
-
-        if (content.isArray()) {
-            for (JsonNode part : content) {
-                if (!part.isObject()) {
-                    continue;
-                }
-                JsonNode text = part.get("text");
-                if (text == null || !text.isString()) {
-                    continue;
-                }
-                String type = part.path("type").asString("");
-                if (type.isEmpty() || "text".equals(type) || "input_text".equals(type)) {
-                    ((ObjectNode) part).put("text", anonymizerService.anonymize(text.asString()));
+        if (content != null && !content.isNull()) {
+            if (content.isString()) {
+                message.put("content", anonymizerService.anonymize(content.asString()));
+            } else if (content.isArray()) {
+                for (JsonNode part : content) {
+                    if (!part.isObject()) {
+                        continue;
+                    }
+                    JsonNode text = part.get("text");
+                    if (text == null || !text.isString()) {
+                        continue;
+                    }
+                    String type = part.path("type").asString("");
+                    if (type.isEmpty() || "text".equals(type) || "input_text".equals(type)) {
+                        ((ObjectNode) part).put("text", anonymizerService.anonymize(text.asString()));
+                    }
                 }
             }
         }
+        transformToolCalls(message, true);
     }
 
     private void deanonymizeResponse(JsonNode response) {
@@ -222,24 +229,107 @@ public class ProxyController {
 
     private void deanonymizeMessageContent(ObjectNode message) {
         JsonNode content = message.get("content");
-        if (content == null || content.isNull()) {
-            return;
-        }
-        if (content.isString()) {
-            message.put("content", anonymizerService.deanonymize(content.asString()));
-            return;
-        }
-        if (content.isArray()) {
-            for (JsonNode part : content) {
-                if (!part.isObject()) {
-                    continue;
-                }
-                JsonNode text = part.get("text");
-                if (text != null && text.isString()) {
-                    ((ObjectNode) part).put("text", anonymizerService.deanonymize(text.asString()));
+        if (content != null && !content.isNull()) {
+            if (content.isString()) {
+                message.put("content", anonymizerService.deanonymize(content.asString()));
+            } else if (content.isArray()) {
+                for (JsonNode part : content) {
+                    if (!part.isObject()) {
+                        continue;
+                    }
+                    JsonNode text = part.get("text");
+                    if (text != null && text.isString()) {
+                        ((ObjectNode) part).put("text", anonymizerService.deanonymize(text.asString()));
+                    }
                 }
             }
         }
+        transformToolCalls(message, false);
+    }
+
+    /**
+     * Tool call arguments are JSON strings sent back to the client verbatim. Restore
+     * PII there as well, otherwise a file written by an agent keeps
+     * {@code {{PERSON_1}}} instead of the original value. The same traversal is used
+     * in the opposite direction for tool calls replayed in the request history.
+     */
+    private void transformToolCalls(ObjectNode message, boolean anonymize) {
+        JsonNode toolCalls = message.get("tool_calls");
+        if (toolCalls != null && toolCalls.isArray()) {
+            for (JsonNode toolCall : toolCalls) {
+                if (toolCall.isObject()) {
+                    JsonNode function = toolCall.get("function");
+                    if (function != null && function.isObject()) {
+                        transformFunctionArguments((ObjectNode) function, anonymize);
+                    }
+                }
+            }
+        }
+        JsonNode functionCall = message.get("function_call");
+        if (functionCall != null && functionCall.isObject()) {
+            transformFunctionArguments((ObjectNode) functionCall, anonymize);
+        }
+    }
+
+    private void transformFunctionArguments(ObjectNode function, boolean anonymize) {
+        JsonNode arguments = function.get("arguments");
+        if (arguments == null || arguments.isNull()) {
+            return;
+        }
+        if (arguments.isString()) {
+            function.put("arguments", transformJsonString(arguments.asString(), anonymize));
+        } else if (arguments.isObject() || arguments.isArray()) {
+            transformTextValues(arguments, anonymize);
+        }
+    }
+
+    private String transformJsonString(String raw, boolean anonymize) {
+        if (raw == null || raw.isEmpty()) {
+            return raw;
+        }
+        try {
+            JsonNode parsed = jsonMapper.readTree(raw);
+            if (parsed != null) {
+                if (parsed.isString()) {
+                    return jsonMapper.writeValueAsString(transformText(parsed.asString(), anonymize));
+                }
+                if (parsed.isObject() || parsed.isArray()) {
+                    transformTextValues(parsed, anonymize);
+                    return jsonMapper.writeValueAsString(parsed);
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Not JSON: fall back to a plain text replacement.
+        }
+        return transformText(raw, anonymize);
+    }
+
+    private void transformTextValues(JsonNode node, boolean anonymize) {
+        if (node.isObject()) {
+            ObjectNode object = (ObjectNode) node;
+            for (Map.Entry<String, JsonNode> entry : List.copyOf(object.properties())) {
+                JsonNode value = entry.getValue();
+                if (value.isString()) {
+                    object.put(entry.getKey(), transformText(value.asString(), anonymize));
+                } else {
+                    transformTextValues(value, anonymize);
+                }
+            }
+        } else if (node.isArray()) {
+            ArrayNode array = (ArrayNode) node;
+            for (int i = 0; i < array.size(); i++) {
+                JsonNode value = array.get(i);
+                if (value.isString()) {
+                    array.set(i, nodes.textNode(transformText(value.asString(), anonymize)));
+                } else {
+                    transformTextValues(value, anonymize);
+                }
+            }
+        }
+    }
+
+    private String transformText(String text, boolean anonymize) {
+        return anonymize ? anonymizerService.anonymize(text) : anonymizerService.deanonymize(text);
     }
 
     /**

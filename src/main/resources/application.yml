@@ -32,6 +32,17 @@ anonymizer:
   inject-system-instruction: true
   debug-log-raw: false
 
+  # Model metadata served through the Ollama-compatible /api/show endpoint.
+  # OpenCode/OpenChamber uses context-length to decide when to auto-compact.
+  # Keep it close to the real upstream window. For Gemini 2.5/3.x set
+  # ANONYMIZER_OLLAMA_CONTEXT_LENGTH=1048576 to use the full 1M-token window.
+  ollama:
+    context-length: ${ANONYMIZER_OLLAMA_CONTEXT_LENGTH:200000}
+    max-output-tokens: ${ANONYMIZER_OLLAMA_MAX_OUTPUT_TOKENS:32768}
+    capabilities:
+      - completion
+      - tools
+
   startup-check:
     enabled: true
     timeout: 10s
@@ -39,6 +50,12 @@ anonymizer:
   upstream:
     base-url: ${UPSTREAM_BASE_URL:https://api.openai.com}
     api-key: ${UPSTREAM_API_KEY:}
+    # When false, UPSTREAM_API_KEY wins over a client's Authorization header.
+    # Set true only if each client must use its own upstream key.
+    prefer-client-authorization: false
+    # OpenAI-only fields rejected by some compatible providers (Gemini rejects "store").
+    drop-request-fields:
+      - store
 
   rules:
     - name: BANK_CARD
@@ -81,4 +98,4 @@ anonymizer:
       priority: 51
       enabled: true
       ignore-case: true
-      pattern: '\b(?:Мария|Марии|Марию|Марией|Марие)\s+(?:Сидоров|Сидорова|Сидорову|Сидоровой|Сидорове)\b'
+      pattern: '\b(?:Мария|Марии|Марию|Марией|Марие)\s+(?:Сидоров|Сидорова|Сидорову|Сидоровой|Сидорове|Сидроров|Сидророва|Сидророву|Сидроровой|Сидророве)\b'
