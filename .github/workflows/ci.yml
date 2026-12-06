@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      # `build` compiles the project and runs the test suite.
+      - name: Build and run tests
+        run: ./gradlew build --no-daemon --stacktrace
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            build/reports/tests/test
+            build/test-results/test
+          if-no-files-found: ignore
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: build-and-test
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: blind-llm:ci
+
+      - name: Smoke test container
+        run: |
+          set -euo pipefail
+          trap 'docker rm -f blind-llm-ci >/dev/null 2>&1 || true' EXIT
+          docker run -d --name blind-llm-ci -p 18080:8080 \
+            -e UPSTREAM_BASE_URL=http://127.0.0.1:9 \
+            blind-llm:ci
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:18080/api/rules >/dev/null \
+                && curl -fsS http://127.0.0.1:18080/api/health | grep -q '"status"'; then
+              echo "Container is up"
+              docker logs blind-llm-ci
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Container failed to start" >&2
+          docker logs blind-llm-ci >&2
+          exit 1
