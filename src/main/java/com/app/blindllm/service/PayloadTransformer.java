@@ -24,6 +24,13 @@ import java.util.UUID;
  * <p>JSON bodies are traversed recursively over string values. Other text
  * responses, including SSE and NDJSON, are restored as one whole body. The
  * response is returned in a single piece rather than relayed incrementally.</p>
+ *
+ * <p>Upstream responses are checked for tool calls that reference forbidden
+ * files or directories before the reply reaches the client. Request bodies are
+ * deliberately not inspected: they carry the whole conversation, including tool
+ * output such as a directory listing, so a mere mention of a denied file would
+ * otherwise reject every later turn of that session. The check only covers
+ * tool-call arguments.</p>
  */
 @Service
 public class PayloadTransformer {
@@ -33,10 +40,14 @@ public class PayloadTransformer {
 
     private final JsonMapper jsonMapper;
     private final ReplacementService replacementService;
+    private final PathAccessGuard pathAccessGuard;
 
-    public PayloadTransformer(JsonMapper jsonMapper, ReplacementService replacementService) {
+    public PayloadTransformer(JsonMapper jsonMapper,
+                              ReplacementService replacementService,
+                              PathAccessGuard pathAccessGuard) {
         this.jsonMapper = jsonMapper;
         this.replacementService = replacementService;
+        this.pathAccessGuard = pathAccessGuard;
     }
 
     /**
@@ -107,25 +118,33 @@ public class PayloadTransformer {
             return body;
         }
         if (isJson(contentType)) {
+            JsonNode root;
             try {
-                JsonNode root = jsonMapper.readTree(body);
-                return root == null ? body : writeJson(transform(root, false));
+                root = jsonMapper.readTree(body);
             } catch (RuntimeException exception) {
                 log.debug("Upstream JSON response could not be parsed; restoring as text");
                 return deanonymizeText(body, contentType);
             }
+            if (root == null) {
+                return body;
+            }
+            pathAccessGuard.checkResponseToolCalls(root);
+            return writeJson(transform(root, false));
         }
         if (isText(contentType) || isNdjson(contentType)) {
             return deanonymizeText(body, contentType);
         }
         if (contentType == null && looksLikeJson(body)) {
+            JsonNode root;
             try {
-                JsonNode root = jsonMapper.readTree(body);
-                if (root != null) {
-                    return writeJson(transform(root, false));
-                }
+                root = jsonMapper.readTree(body);
             } catch (RuntimeException ignored) {
                 // Not JSON after all; leave an unknown binary body untouched.
+                return body;
+            }
+            if (root != null) {
+                pathAccessGuard.checkResponseToolCalls(root);
+                return writeJson(transform(root, false));
             }
         }
         return body;
