@@ -52,7 +52,7 @@ public class PayloadTransformer {
      */
     public PreparedRequest anonymizeRequest(byte[] body, MediaType contentType) {
         if (isEmpty(body)) {
-            return new PreparedRequest(body, false);
+            return new PreparedRequest(body, false, false);
         }
         if (isJson(contentType) || looksLikeJson(body)) {
             JsonNode root;
@@ -62,7 +62,7 @@ public class PayloadTransformer {
                 throw new InvalidPayloadException("Request body is not valid JSON");
             }
             if (root == null) {
-                return new PreparedRequest(body, false);
+                return new PreparedRequest(body, false, false);
             }
 
             boolean clientRequestedStream = root.isObject()
@@ -74,15 +74,18 @@ public class PayloadTransformer {
                 object.remove("stream_options");
             }
 
-            return new PreparedRequest(writeJson(transform(root, true)), clientRequestedStream);
+            EditTracker edits = new EditTracker();
+            JsonNode transformed = transform(root, true, edits);
+            return new PreparedRequest(writeJson(transformed), clientRequestedStream, edits.edited());
         }
         if (isText(contentType)) {
             Charset charset = charset(contentType);
+            String text = new String(body, charset);
+            String anonymized = replacementService.anonymize(text);
             return new PreparedRequest(
-                    replacementService.anonymize(new String(body, charset)).getBytes(charset),
-                    false);
+                    anonymized.getBytes(charset), false, !anonymized.equals(text));
         }
-        return new PreparedRequest(body, false);
+        return new PreparedRequest(body, false, false);
     }
 
     /**
@@ -90,8 +93,9 @@ public class PayloadTransformer {
      *
      * @param body                   anonymized request body
      * @param clientRequestedStream  whether the client asked for an SSE response
+     * @param edited                 whether at least one replacement changed the request
      */
-    public record PreparedRequest(byte[] body, boolean clientRequestedStream) {
+    public record PreparedRequest(byte[] body, boolean clientRequestedStream, boolean edited) {
     }
 
     /**
@@ -329,20 +333,24 @@ public class PayloadTransformer {
     }
 
     private JsonNode transform(JsonNode node, boolean anonymize) {
+        return transform(node, anonymize, null);
+    }
+
+    private JsonNode transform(JsonNode node, boolean anonymize, EditTracker edits) {
         if (node == null || node.isNull()) {
             return node;
         }
         if (node.isString()) {
-            return NODES.textNode(apply(node.asString(), anonymize));
+            return NODES.textNode(apply(node.asString(), anonymize, edits));
         }
         if (node.isObject()) {
             ObjectNode object = (ObjectNode) node;
             for (Map.Entry<String, JsonNode> entry : List.copyOf(object.properties())) {
                 JsonNode value = entry.getValue();
                 if (value.isString()) {
-                    object.put(entry.getKey(), apply(value.asString(), anonymize));
+                    object.put(entry.getKey(), apply(value.asString(), anonymize, edits));
                 } else {
-                    transform(value, anonymize);
+                    transform(value, anonymize, edits);
                 }
             }
             return object;
@@ -352,9 +360,9 @@ public class PayloadTransformer {
             for (int index = 0; index < array.size(); index++) {
                 JsonNode value = array.get(index);
                 if (value.isString()) {
-                    array.set(index, NODES.textNode(apply(value.asString(), anonymize)));
+                    array.set(index, NODES.textNode(apply(value.asString(), anonymize, edits)));
                 } else {
-                    transform(value, anonymize);
+                    transform(value, anonymize, edits);
                 }
             }
             return array;
@@ -362,10 +370,30 @@ public class PayloadTransformer {
         return node;
     }
 
-    private String apply(String text, boolean anonymize) {
-        return anonymize
+    private String apply(String text, boolean anonymize, EditTracker edits) {
+        String result = anonymize
                 ? replacementService.anonymize(text)
                 : replacementService.deanonymize(text);
+        if (edits != null && anonymize && !result.equals(text)) {
+            edits.markEdited();
+        }
+        return result;
+    }
+
+    /**
+     * Tracks whether request anonymization changed at least one string value.
+     */
+    private static final class EditTracker {
+
+        private boolean edited;
+
+        void markEdited() {
+            edited = true;
+        }
+
+        boolean edited() {
+            return edited;
+        }
     }
 
     private byte[] writeJson(JsonNode node) {

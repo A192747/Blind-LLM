@@ -17,6 +17,7 @@ import org.springframework.web.client.RestClientException;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Enumeration;
@@ -77,6 +78,12 @@ public class ProxyController {
     );
 
     /**
+     * Maximum number of body characters written at DEBUG level. Bodies above the
+     * limit are truncated so a large prompt cannot flood the log.
+     */
+    private static final int DEBUG_BODY_LIMIT = 8 * 1024;
+
+    /**
      * Common API prefixes used when a client configures only the provider host as
      * its base URL. A path that already starts with the prefix (or with a
      * versioned native path such as {@code /v1beta}) is left untouched.
@@ -104,13 +111,22 @@ public class ProxyController {
     public ResponseEntity<byte[]> proxy(HttpServletRequest request) throws IOException {
         ProxyTarget target = target(request);
         if (ollamaCompatibilityService.supports(target, request.getMethod())) {
+            log.debug("Ollama compatibility request {} {}{} contentType={}",
+                    request.getMethod(),
+                    target.safeValue(),
+                    queryMarker(request.getQueryString()),
+                    request.getContentType());
             return ollamaCompatibilityService.handle(request, target);
         }
 
         byte[] requestBody = request.getInputStream().readAllBytes();
         MediaType requestContentType = parseContentType(request.getContentType());
+        logIncomingRequest(request, requestBody, requestContentType);
         PayloadTransformer.PreparedRequest prepared =
                 payloadTransformer.anonymizeRequest(requestBody, requestContentType);
+        if (prepared.edited()) {
+            request.setAttribute(RequestLoggingFilter.EDITED_ATTRIBUTE, Boolean.TRUE);
+        }
         byte[] outboundBody = prepared.body();
 
         HttpHeaders outboundHeaders = forwardRequestHeaders(request);
@@ -123,6 +139,8 @@ public class ProxyController {
         if (PayloadTransformer.isJson(requestContentType)) {
             outboundHeaders.setAccept(List.of(MediaType.APPLICATION_JSON));
         }
+        logOutgoingRequest(request.getMethod(), target, request.getQueryString(),
+                outboundHeaders, outboundBody, requestContentType);
 
         HttpMethod method;
         try {
@@ -197,6 +215,125 @@ public class ProxyController {
             response.header(HttpHeaders.CACHE_CONTROL, "no-cache");
         }
         return response.body(clientBody);
+    }
+
+    /**
+     * Logs the client request as received, including its raw body, at DEBUG
+     * level. The body may still contain PII, so this is only enabled when
+     * {@code com.app.blindllm} is explicitly set to DEBUG. Header names are
+     * logged, never header values, and the query string is redacted because it
+     * can carry an API key.
+     */
+    private static void logIncomingRequest(HttpServletRequest request,
+                                           byte[] body,
+                                           MediaType contentType) {
+        if (!log.isDebugEnabled()) {
+            return;
+        }
+        log.debug("Incoming request {} {}{} contentType={} headers={}{}",
+                request.getMethod(),
+                request.getRequestURI(),
+                queryMarker(request.getQueryString()),
+                contentType,
+                headerNames(request),
+                bodyBlock("body", body, contentType));
+    }
+
+    /**
+     * Logs the request exactly as it is sent upstream (after anonymization) at
+     * DEBUG level. Header values are omitted because they contain provider API
+     * keys; the query string is redacted for the same reason.
+     */
+    private static void logOutgoingRequest(String method,
+                                           ProxyTarget target,
+                                           String query,
+                                           HttpHeaders headers,
+                                           byte[] body,
+                                           MediaType contentType) {
+        if (!log.isDebugEnabled()) {
+            return;
+        }
+        log.debug("Outgoing request {} {}{} contentType={} headers={}{}",
+                method,
+                target.safeValue(),
+                queryMarker(query),
+                headers.getContentType(),
+                headerNames(headers),
+                bodyBlock("body", body, contentType));
+    }
+
+    private static String queryMarker(String query) {
+        return query == null || query.isEmpty() ? "" : "?<redacted>";
+    }
+
+    private static String headerNames(HttpServletRequest request) {
+        List<String> names = new ArrayList<>();
+        Enumeration<String> enumeration = request.getHeaderNames();
+        while (enumeration != null && enumeration.hasMoreElements()) {
+            names.add(enumeration.nextElement());
+        }
+        return sortedNames(names);
+    }
+
+    private static String headerNames(HttpHeaders headers) {
+        List<String> names = new ArrayList<>();
+        headers.forEach((name, values) -> names.add(name));
+        return sortedNames(names);
+    }
+
+    private static String sortedNames(List<String> names) {
+        return names.stream()
+                .map(name -> name.toLowerCase(Locale.ROOT))
+                .distinct()
+                .sorted()
+                .toList()
+                .toString();
+    }
+
+    /**
+     * Renders a request body for the DEBUG log. Text bodies are printed up to
+     * {@link #DEBUG_BODY_LIMIT}; anything that is not obviously text is shown as
+     * a byte count so binary uploads do not turn into log noise.
+     */
+    private static String bodyBlock(String label, byte[] body, MediaType contentType) {
+        if (body == null || body.length == 0) {
+            return "";
+        }
+        String prefix = "\n" + label + " (" + body.length + " bytes):\n";
+        if (!isLoggableText(contentType, body)) {
+            return prefix + "<binary>";
+        }
+        Charset charset = contentType != null && contentType.getCharset() != null
+                ? contentType.getCharset()
+                : StandardCharsets.UTF_8;
+        String text = new String(body, charset);
+        if (text.length() <= DEBUG_BODY_LIMIT) {
+            return prefix + text;
+        }
+        return prefix + text.substring(0, DEBUG_BODY_LIMIT)
+                + "\n<truncated at " + DEBUG_BODY_LIMIT + " of " + text.length() + " chars>";
+    }
+
+    private static boolean isLoggableText(MediaType contentType, byte[] body) {
+        if (contentType == null) {
+            for (byte value : body) {
+                if (value == ' ' || value == '\n' || value == '\r' || value == '\t') {
+                    continue;
+                }
+                return value == '{' || value == '[';
+            }
+            return true;
+        }
+        String type = contentType.getType().toLowerCase(Locale.ROOT);
+        String subtype = contentType.getSubtype().toLowerCase(Locale.ROOT);
+        return "text".equals(type)
+                || "json".equals(subtype)
+                || subtype.endsWith("+json")
+                || "x-ndjson".equals(subtype)
+                || "ndjson".equals(subtype)
+                || "x-www-form-urlencoded".equals(subtype)
+                || "xml".equals(subtype)
+                || subtype.endsWith("+xml");
     }
 
     /**
