@@ -1,0 +1,19 @@
+# Blind-llm replacement rules
+#
+# One rule per line, UTF-8. Matching is literal and case-sensitive.
+# Blank lines and lines starting with "#" are ignored.
+#
+# The Nth active line is replaced with {{REPLACED_N}} by default.
+# An explicit replacement can be set after " = ".
+#
+# Examples:
+
+Иван Петров
+Мария Сидорова
+ivan@example.com
+4111 1111 1111 1111
++7 999 123-45-67 = {{PHONE_1}}
+
+# Add every spelling or inflection you want to match as its own line:
+# Иван Петрова
+# Марии Сидоровой

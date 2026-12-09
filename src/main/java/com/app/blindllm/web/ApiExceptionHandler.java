@@ -1,16 +1,16 @@
 package com.app.blindllm.web;
 
+import com.app.blindllm.service.InvalidPayloadException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -19,41 +19,33 @@ public class ApiExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
-    @ExceptionHandler(InvalidRuleException.class)
-    public ResponseEntity<Map<String, Object>> invalidRule(InvalidRuleException exception) {
+    @ExceptionHandler(InvalidPayloadException.class)
+    public ResponseEntity<Map<String, Object>> invalidPayload(InvalidPayloadException exception) {
         return error(HttpStatus.BAD_REQUEST, "invalid_request_error", exception.getMessage());
     }
 
-    @ExceptionHandler(InvalidRequestException.class)
-    public ResponseEntity<Map<String, Object>> invalidRequest(InvalidRequestException exception) {
+    @ExceptionHandler(InvalidTargetException.class)
+    public ResponseEntity<Map<String, Object>> invalidTarget(InvalidTargetException exception) {
         return error(HttpStatus.BAD_REQUEST, "invalid_request_error", exception.getMessage());
     }
 
-    @ExceptionHandler(HttpMessageNotReadableException.class)
-    public ResponseEntity<Map<String, Object>> unreadableBody(HttpMessageNotReadableException exception) {
-        return error(HttpStatus.BAD_REQUEST, "invalid_request_error", "Malformed JSON request body");
-    }
-
-    @ExceptionHandler(RuleConflictException.class)
-    public ResponseEntity<Map<String, Object>> ruleConflict(RuleConflictException exception) {
-        return error(HttpStatus.CONFLICT, "conflict_error", exception.getMessage());
-    }
-
-    @ExceptionHandler(DataIntegrityViolationException.class)
-    public ResponseEntity<Map<String, Object>> dataIntegrity(DataIntegrityViolationException exception) {
-        log.warn("Database constraint violation: {}", exception.getMostSpecificCause().getMessage());
-        return error(HttpStatus.CONFLICT, "conflict_error", "The resource already exists or violates a constraint");
-    }
-
-    @ExceptionHandler(RuleNotFoundException.class)
-    public ResponseEntity<Map<String, Object>> ruleNotFound(RuleNotFoundException exception) {
-        return error(HttpStatus.NOT_FOUND, "not_found_error", exception.getMessage());
+    @ExceptionHandler(UpstreamRequestException.class)
+    public ResponseEntity<Map<String, Object>> upstreamFailure(UpstreamRequestException exception) {
+        log.warn("Upstream request failed");
+        return error(HttpStatus.BAD_GATEWAY, "upstream_error", "Upstream LLM request failed");
     }
 
     @ExceptionHandler(RestClientException.class)
-    public ResponseEntity<Map<String, Object>> upstreamFailure(RestClientException exception) {
-        log.warn("Upstream request failed: {}", exception.getMessage());
+    public ResponseEntity<Map<String, Object>> restClientFailure(RestClientException exception) {
+        // Never log the message: it can contain a provider URL with an API key in the query.
+        log.warn("Upstream request failed ({})", exception.getClass().getSimpleName());
         return error(HttpStatus.BAD_GATEWAY, "upstream_error", "Upstream LLM request failed");
+    }
+
+    @ExceptionHandler(IOException.class)
+    public ResponseEntity<Map<String, Object>> ioFailure(IOException exception) {
+        log.warn("I/O failure while proxying ({})", exception.getClass().getSimpleName());
+        return error(HttpStatus.BAD_GATEWAY, "proxy_error", "Could not complete the proxied request");
     }
 
     @ExceptionHandler(NoResourceFoundException.class)

@@ -6,7 +6,7 @@ plugins {
 
 group = "com.app"
 version = "0.0.1-SNAPSHOT"
-description = "Local anonymizing proxy for OpenAI-compatible LLM APIs"
+description = "Universal bring-your-own-key LLM proxy with in-memory replacement rules"
 
 java {
     toolchain {
@@ -20,12 +20,9 @@ repositories {
 
 dependencies {
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
-    implementation("org.springframework.boot:spring-boot-starter-jdbc")
     implementation("org.springframework.boot:spring-boot-starter-restclient")
-    implementation("org.xerial:sqlite-jdbc")
 
     testImplementation("org.springframework.boot:spring-boot-starter-webmvc-test")
-    testImplementation("org.springframework.boot:spring-boot-starter-jdbc-test")
     testImplementation("org.springframework.boot:spring-boot-starter-restclient-test")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

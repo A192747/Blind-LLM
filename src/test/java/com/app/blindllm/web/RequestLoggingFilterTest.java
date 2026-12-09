@@ -19,7 +19,7 @@ class RequestLoggingFilterTest {
 
     @Test
     void logsMethodPathStatusAndDuration(CapturedOutput output) throws Exception {
-        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/v1/chat/completions");
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api.openai.com/v1/chat/completions");
         MockHttpServletResponse response = new MockHttpServletResponse();
         AtomicBoolean chainCalled = new AtomicBoolean(false);
 
@@ -30,7 +30,7 @@ class RequestLoggingFilterTest {
 
         assertThat(chainCalled).isTrue();
         assertThat(output)
-                .contains("HTTP POST /v1/chat/completions -> 201")
+                .contains("HTTP POST /api.openai.com/v1/chat/completions -> 201")
                 .contains(" ms)");
     }
 }
