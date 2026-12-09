@@ -282,6 +282,7 @@ OpenAI-совместимый тип провайдера, а не `ollama`.
 | --- | --- | --- |
 | `RULES_FILE_PATH` | да | Путь к UTF-8-файлу правил замены |
 | `SERVER_PORT` | нет | Порт прокси, по умолчанию `8080` |
+| `REQUEST_LOGGING_ENABLED` | нет | Включает access-лог запросов, по умолчанию `true` |
 | `JAVA_OPTS` | нет | Дополнительные JVM-опции в Docker-образе |
 
 Провайдеры и их ключи больше не настраиваются на стороне прокси.
@@ -308,12 +309,47 @@ docker run --rm -p 8080:8080 \
 docker logs -f --tail=200 blind-llm
 ```
 
-Access-лог содержит метод, путь и статус, но не тело запроса и не query-строку:
+Access-лог выключен по умолчанию. Включите его флагом
+`REQUEST_LOGGING_ENABLED=true` (или `--proxy.request-logging.enabled=true`).
+Лог содержит метод, путь, статус и длительность, но не тело запроса, не заголовки
+и не query-строку. Если хотя бы одно правило заменило текст в запросе, в конце
+строки добавляется `Edited`:
 
 ```text
-HTTP POST /api.openai.com/v1/chat/completions -> 200 (123 ms)
+HTTP POST /api.openai.com/v1/chat/completions -> 200 (123 ms) Edited
 HTTP GET /api/health -> 200 (1 ms)
 ```
+
+### Расширенное логирование (DEBUG)
+
+Чтобы видеть, какой запрос пришёл и какой ушёл на провайдера, включите DEBUG для
+`com.app.blindllm`:
+
+```bash
+java -jar blind-llm.jar --logging.level.com.app.blindllm=DEBUG
+# или
+LOGGING_LEVEL_COM_APP_BLINDLM=DEBUG java -jar blind-llm.jar
+```
+
+На уровне DEBUG прокси печатает входящий запрос с исходным телом (до замен) и
+исходящий запрос с телом после замен:
+
+```text
+DEBUG ... ProxyController : Incoming request POST /api.openai.com/v1/chat/completions contentType=application/json headers=[authorization, content-type, host, user-agent]
+body (87 bytes):
+{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Иван Петров"}]}
+DEBUG ... ProxyController : Outgoing request POST https://api.openai.com/v1/chat/completions contentType=application/json headers=[accept, authorization, content-type]
+body (89 bytes):
+{"model":"gpt-4o-mini","messages":[{"role":"user","content":"{{REPLACED_1}}"}]}
+```
+
+Тела печатаются только для текстовых и JSON-запросов, обрезаются до 8 КиБ, а
+вместо бинарных данных выводится только размер. Значения заголовков и
+query-строка не логируются никогда: в них могут быть ключи провайдера.
+
+> DEBUG-логи содержат PII из исходного запроса (имена, адреса, телефоны) и
+> восстановленные данные в ответах. Включайте их только локально и не собирайте
+> такие логи на постоянном стенде.
 
 ## Безопасность
 
@@ -627,6 +663,7 @@ the client.
 | --- | --- | --- |
 | `RULES_FILE_PATH` | yes | Path to the UTF-8 replacement rules file |
 | `SERVER_PORT` | no | Proxy port, default `8080` |
+| `REQUEST_LOGGING_ENABLED` | no | Enables the per-request access log, default `true` |
 | `JAVA_OPTS` | no | Extra JVM options in the Docker image |
 
 Provider URLs and keys are no longer configured on the proxy.
@@ -653,13 +690,47 @@ Logs go to stdout:
 docker logs -f --tail=200 blind-llm
 ```
 
-The access log contains the method, path and status, but no request body and no
-query string:
+The access log is disabled by default. Enabled by default 
+`REQUEST_LOGGING_ENABLED=true` (or `--proxy.request-logging.enabled=true`).
+It contains the method, path, status and duration, but no request body, headers
+or query string. When at least one rule replaced text in the request, the line
+ends with `Edited`:
 
 ```text
-HTTP POST /api.openai.com/v1/chat/completions -> 200 (123 ms)
+HTTP POST /api.openai.com/v1/chat/completions -> 200 (123 ms) Edited
 HTTP GET /api/health -> 200 (1 ms)
 ```
+
+### Extended logging (DEBUG)
+
+To see which request arrived and which one was sent upstream, enable DEBUG for
+`com.app.blindllm`:
+
+```bash
+java -jar blind-llm.jar --logging.level.com.app.blindllm=DEBUG
+# or
+LOGGING_LEVEL_COM_APP_BLINDLM=DEBUG java -jar blind-llm.jar
+```
+
+At DEBUG level the proxy prints the incoming request with the original body
+(before replacements) and the outgoing request with the anonymized body:
+
+```text
+DEBUG ... ProxyController : Incoming request POST /api.openai.com/v1/chat/completions contentType=application/json headers=[authorization, content-type, host, user-agent]
+body (87 bytes):
+{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Иван Петров"}]}
+DEBUG ... ProxyController : Outgoing request POST https://api.openai.com/v1/chat/completions contentType=application/json headers=[accept, authorization, content-type]
+body (89 bytes):
+{"model":"gpt-4o-mini","messages":[{"role":"user","content":"{{REPLACED_1}}"}]}
+```
+
+Bodies are printed only for text and JSON requests, are truncated at 8 KiB, and
+binary payloads are shown as a byte count. Header values and the query string are
+never logged because they may contain provider keys.
+
+> DEBUG logs contain PII from the original request (names, addresses, phone
+> numbers) and restored data from responses. Enable them locally only and never
+> keep such logs on a shared environment.
 
 ### Security
 

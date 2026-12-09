@@ -9,15 +9,34 @@ WORKDIR /workspace
 # so that Docker can reuse this layer when source code changes.
 COPY gradle gradle
 COPY gradlew settings.gradle.kts build.gradle.kts ./
-RUN chmod +x gradlew \
-    && ./gradlew --no-daemon dependencies > /dev/null
+
+# Maven Central sometimes answers shared CI runner IPs with HTTP 429. Retry the
+# download instead of failing the whole image build, and keep the Gradle cache
+# in a BuildKit mount so retries and repeated builds do not start from zero.
+RUN --mount=type=cache,target=/root/.gradle \
+    chmod +x gradlew \
+    && for attempt in 1 2 3 4 5; do \
+         echo "Resolving Gradle dependencies (attempt $attempt)"; \
+         if ./gradlew --no-daemon dependencies > /dev/null; then exit 0; fi; \
+         sleep $((attempt * 15)); \
+       done; \
+       exit 1
 
 COPY src src
 
 # Tests are executed by CI (see .github/workflows/ci.yml); the image only needs the runnable jar.
-RUN ./gradlew --no-daemon bootJar -x test \
-    && find build/libs -maxdepth 1 -name '*.jar' ! -name '*-plain.jar' \
-        -exec cp {} /workspace/app.jar \;
+RUN --mount=type=cache,target=/root/.gradle \
+    for attempt in 1 2 3 4 5; do \
+      echo "Building boot jar (attempt $attempt)"; \
+      if ./gradlew --no-daemon bootJar -x test \
+          && find build/libs -maxdepth 1 -name '*.jar' ! -name '*-plain.jar' \
+               -exec cp {} /workspace/app.jar \; \
+          && test -f /workspace/app.jar; then \
+        exit 0; \
+      fi; \
+      sleep $((attempt * 15)); \
+    done; \
+    exit 1
 
 # ---------- runtime stage ----------
 FROM eclipse-temurin:25-jre-noble AS runtime

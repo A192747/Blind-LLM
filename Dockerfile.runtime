@@ -1,0 +1,29 @@
+# syntax=docker/dockerfile:1
+
+# Runtime-only image used by CI. The boot jar is built by Gradle before this
+# image is built, so the Docker step needs no network access to a Maven
+# repository (Maven Central occasionally answers CI runners with HTTP 429).
+FROM eclipse-temurin:25-jre-noble AS runtime
+
+WORKDIR /app
+
+RUN groupadd --system app \
+    && useradd --system --gid app --uid 10001 --home-dir /app --shell /usr/sbin/nologin app \
+    && chown -R app:app /app
+
+COPY --chown=app:app docker-context/app.jar /app/app.jar
+
+# Mount a rules file here (for example: -v "$PWD/rules.txt:/app/rules.txt:ro").
+# The application refuses to start when the file is missing, so PII cannot leak
+# simply because the rules were not configured.
+ENV RULES_FILE_PATH=/app/rules.txt \
+    SERVER_PORT=8080
+
+USER app
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080' || exit 1
+
+ENTRYPOINT ["sh", "-c", "exec java ${JAVA_OPTS:-} -jar /app/app.jar"]

@@ -14,7 +14,13 @@ spring:
 
 logging:
   level:
-    com.app.blindllm: INFO
+    com.app.blindllm: ${LOGGING_LEVEL_COM_APP_BLINDLM:INFO}
+
+proxy:
+  request-logging:
+    # One INFO access-log line per request (method, path, status, duration).
+    # Enable with REQUEST_LOGGING_ENABLED=true or --proxy.request-logging.enabled=true.
+    enabled: ${REQUEST_LOGGING_ENABLED:true}
 
 rules:
   # Path to a UTF-8 rules file. Rules are read once at startup and kept in memory.

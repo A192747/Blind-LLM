@@ -1,5 +1,6 @@
 package com.app.blindllm.web;
 
+import com.app.blindllm.config.RequestLoggingProperties;
 import jakarta.servlet.http.HttpServletResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -15,11 +16,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 @ExtendWith(OutputCaptureExtension.class)
 class RequestLoggingFilterTest {
 
-    private final RequestLoggingFilter filter = new RequestLoggingFilter();
+    private static final String PATH = "/api.openai.com/v1/chat/completions";
 
     @Test
-    void logsMethodPathStatusAndDuration(CapturedOutput output) throws Exception {
-        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api.openai.com/v1/chat/completions");
+    void logsMethodPathStatusAndDurationWhenEnabled(CapturedOutput output) throws Exception {
+        RequestLoggingFilter filter = filter(true);
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", PATH);
         MockHttpServletResponse response = new MockHttpServletResponse();
         AtomicBoolean chainCalled = new AtomicBoolean(false);
 
@@ -30,7 +32,42 @@ class RequestLoggingFilterTest {
 
         assertThat(chainCalled).isTrue();
         assertThat(output)
-                .contains("HTTP POST /api.openai.com/v1/chat/completions -> 201")
-                .contains(" ms)");
+                .contains("HTTP POST " + PATH + " -> 201")
+                .contains(" ms)")
+                .doesNotContain("Edited");
+    }
+
+    @Test
+    void appendsEditedMarkerWhenReplacementChangedTheRequest(CapturedOutput output) throws Exception {
+        RequestLoggingFilter filter = filter(true);
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", PATH);
+        request.setAttribute(RequestLoggingFilter.EDITED_ATTRIBUTE, Boolean.TRUE);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        filter.doFilter(request, response, (req, res) -> {
+        });
+
+        assertThat(output)
+                .contains("HTTP POST " + PATH + " -> 200")
+                .contains(" ms) Edited");
+    }
+
+    @Test
+    void doesNotLogRequestsWhenDisabled(CapturedOutput output) throws Exception {
+        RequestLoggingFilter filter = filter(false);
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", PATH);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicBoolean chainCalled = new AtomicBoolean(false);
+
+        filter.doFilter(request, response, (req, res) -> chainCalled.set(true));
+
+        assertThat(chainCalled).isTrue();
+        assertThat(output).doesNotContain("HTTP POST " + PATH);
+    }
+
+    private static RequestLoggingFilter filter(boolean enabled) {
+        RequestLoggingProperties properties = new RequestLoggingProperties();
+        properties.setEnabled(enabled);
+        return new RequestLoggingFilter(properties);
     }
 }

@@ -3,8 +3,11 @@ package com.app.blindllm.web;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -39,6 +42,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 @AutoConfigureMockMvc
+@ExtendWith(OutputCaptureExtension.class)
 class ProxyControllerTest {
 
     private static final Path RULES = createRules();
@@ -46,6 +50,7 @@ class ProxyControllerTest {
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
         registry.add("rules.file-path", RULES::toString);
+        registry.add("proxy.request-logging.enabled", () -> "true");
     }
 
     @Autowired
@@ -64,6 +69,31 @@ class ProxyControllerTest {
     @AfterAll
     static void deleteRules() throws IOException {
         Files.deleteIfExists(RULES);
+    }
+
+    @Test
+    void accessLogMarksRequestsChangedByReplacementRules(CapturedOutput output) throws Exception {
+        upstreamServer.expect(requestTo("https://api.openai.com/v1/chat/completions"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("""
+                        {"choices":[{"message":{"content":"ok"}}]}
+                        """, MediaType.APPLICATION_JSON));
+
+        mockMvc.perform(post("/api.openai.com/v1/chat/completions")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer openai-key")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"model":"gpt-4o-mini",
+                                 "messages":[{"role":"user","content":"Иван Петров"}]}
+                                """))
+                .andExpect(status().isOk());
+
+        assertThat(output)
+                .contains("HTTP POST /api.openai.com/v1/chat/completions -> 200")
+                .contains(" Edited")
+                .doesNotContain("Incoming request");
+
+        upstreamServer.verify();
     }
 
     @Test

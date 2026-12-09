@@ -40,3 +40,6 @@ out/
 rules.txt
 rules.local.txt
 .env
+
+### CI runtime-image context ###
+docker-context/
