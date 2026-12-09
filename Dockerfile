@@ -26,23 +26,21 @@ WORKDIR /app
 
 RUN groupadd --system app \
     && useradd --system --gid app --uid 10001 --home-dir /app --shell /usr/sbin/nologin app \
-    && mkdir -p /app/data \
     && chown -R app:app /app
 
 COPY --from=build --chown=app:app /workspace/app.jar /app/app.jar
 
-# Keep the SQLite database on a writable volume. Mount /app/data to persist it between runs.
-ENV SPRING_DATASOURCE_URL=jdbc:sqlite:/app/data/anonymizer.db \
+# Mount a rules file here (for example: -v "$PWD/rules.txt:/app/rules.txt:ro").
+# The application refuses to start when the file is missing, so PII cannot leak
+# simply because the rules were not configured.
+ENV RULES_FILE_PATH=/app/rules.txt \
     SERVER_PORT=8080
 
 USER app
-
-# Persist the SQLite database across container restarts (use a named volume or bind mount).
-VOLUME ["/app/data"]
 
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080' || exit 1
 
-ENTRYPOINT ["sh", "-c", "exec java --enable-native-access=ALL-UNNAMED ${JAVA_OPTS:-} -jar /app/app.jar"]
+ENTRYPOINT ["sh", "-c", "exec java ${JAVA_OPTS:-} -jar /app/app.jar"]

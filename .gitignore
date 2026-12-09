@@ -36,10 +36,7 @@ out/
 ### VS Code ###
 .vscode/
 
-### Local data ###
-anonymizer.db
-anonymizer.db-*
-*.db
-*.db-journal
-*.db-wal
-*.db-shm
+### Local configuration (may contain PII) ###
+rules.txt
+rules.local.txt
+.env

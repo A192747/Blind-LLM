@@ -71,9 +71,11 @@ jobs:
       - name: Smoke test container
         run: |
           set -euo pipefail
-          trap 'docker rm -f blind-llm-ci >/dev/null 2>&1 || true' EXIT
+          trap 'docker rm -f blind-llm-ci >/dev/null 2>&1 || true; rm -f rules.ci.txt' EXIT
+          printf 'secret@example.com\n' > rules.ci.txt
           docker run -d --name blind-llm-ci -p 18080:8080 \
-            -e UPSTREAM_BASE_URL=http://127.0.0.1:9 \
+            -e RULES_FILE_PATH=/config/rules.txt \
+            -v "$PWD/rules.ci.txt:/config/rules.txt:ro" \
             blind-llm:ci
           for _ in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:18080/api/rules >/dev/null \
