@@ -350,6 +350,31 @@ OpenAI-совместимый тип провайдера, а не `ollama`.
 
 ## Docker
 
+### Быстрый старт в Docker (`start.sh`)
+
+Скрипт сначала предлагает выбрать язык интерфейса (русский/английский), затем
+собирает образ локально, спрашивает путь к файлу правил анонимизации,
+необязательному файлу запретов и настройку логирования, создаёт
+`docker-compose.yml` и запускает контейнер. После успешного запуска он удаляет
+из каталога всё, кроме `README.md` и `docker-compose.yml`: исходники, `.git`,
+`Dockerfile` и сам `start.sh`. Запускайте установку в отдельной копии
+репозитория, а не в рабочем клоне, который нужно сохранить.
+
+```bash
+git clone https://github.com/A192747/Blind-LLM.git blind-llm && cd blind-llm && chmod +x start.sh && ./start.sh
+```
+
+Нужен запущенный Docker с плагином Docker Compose v2. Файлы правил и запретов
+должны лежать **вне** каталога проекта, потому что после установки каталог
+очищается; в `docker-compose.yml` записываются их абсолютные пути.
+
+Готовый `docker-compose.yml` использует только `image: blind-llm:local`
+(без `build:`) и не зависит от `.env`, поэтому последующие
+`docker compose restart`, `up -d` и `down` работают без исходников и
+`Dockerfile`.
+
+### Сборка вручную
+
 ```bash
 docker build -t blind-llm .
 
@@ -823,6 +848,32 @@ the client.
 Provider URLs and keys are no longer configured on the proxy.
 
 ### Docker
+
+#### Docker quick start (`start.sh`)
+
+The script first asks for the interface language (Russian/English), then builds
+the image locally, asks for the anonymization rules file, an optional
+denied-paths file and the logging preference, writes `docker-compose.yml` and
+starts the container. After a successful start it
+removes everything except `README.md` and `docker-compose.yml`: sources, `.git`,
+`Dockerfile` and `start.sh` itself. Run it in a separate copy of the repository,
+not in a working clone you want to keep.
+
+```bash
+git clone https://github.com/A192747/Blind-LLM.git blind-llm && cd blind-llm && chmod +x start.sh && ./start.sh
+```
+
+Docker must be running with the Docker Compose v2 plugin. The rules and
+denied-paths files must live **outside** the project directory because the
+directory is cleaned after installation; their absolute paths are written into
+`docker-compose.yml`.
+
+The generated `docker-compose.yml` uses only `image: blind-llm:local` (no
+`build:` section) and does not depend on `.env`, so later
+`docker compose restart`, `up -d` and `down` commands work without the sources
+or the `Dockerfile`.
+
+#### Manual build
 
 ```bash
 docker build -t blind-llm .
