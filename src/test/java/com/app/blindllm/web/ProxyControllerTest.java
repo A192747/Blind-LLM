@@ -632,10 +632,12 @@ class ProxyControllerTest {
     }
 
     @Test
-    void forwardsRequestWhoseHistoryMentionsADeniedPath() throws Exception {
+    void redactsDeniedPathInRequestHistory() throws Exception {
         upstreamServer.expect(requestTo("https://api.openai.com/v1/chat/completions"))
                 .andExpect(method(HttpMethod.POST))
-                .andExpect(content().string(containsString(".env")))
+                .andExpect(content().string(not(containsString(".env"))))
+                .andExpect(content().string(containsString("[REDACTED]")))
+                .andExpect(content().string(containsString("test.json")))
                 .andRespond(withSuccess("""
                         {"choices":[{"message":{"role":"assistant","content":"Three."}}]}
                         """, MediaType.APPLICATION_JSON));
@@ -670,7 +672,7 @@ class ProxyControllerTest {
     }
 
     @Test
-    void blocksDeniedPathInOpenAiToolCallArguments() throws Exception {
+    void removesDeniedToolCallFromOpenAiResponse() throws Exception {
         upstreamServer.expect(requestTo("https://api.openai.com/v1/chat/completions"))
                 .andExpect(method(HttpMethod.POST))
                 .andRespond(withSuccess("""
@@ -681,6 +683,7 @@ class ProxyControllerTest {
                               "index": 0,
                               "message": {
                                 "role": "assistant",
+                                "content": "Let me check.",
                                 "tool_calls": [
                                   {
                                     "id": "call_1",
@@ -705,15 +708,19 @@ class ProxyControllerTest {
                                 {"model":"gpt-4o-mini",
                                  "messages":[{"role":"user","content":"hello"}]}
                                 """))
-                .andExpect(status().isForbidden())
-                .andExpect(MockMvcResultMatchers.jsonPath("$.error.type")
-                        .value("forbidden_error"));
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.choices[0].message.content")
+                        .value("Let me check."))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.choices[0].message.tool_calls")
+                        .doesNotExist())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.choices[0].finish_reason")
+                        .value("stop"));
 
         upstreamServer.verify();
     }
 
     @Test
-    void blocksDeniedPathInAnthropicToolUse() throws Exception {
+    void removesDeniedToolUseFromAnthropicResponse() throws Exception {
         upstreamServer.expect(requestTo("https://api.anthropic.com/v1/messages"))
                 .andExpect(method(HttpMethod.POST))
                 .andRespond(withSuccess("""
@@ -721,12 +728,17 @@ class ProxyControllerTest {
                           "type": "message",
                           "content": [
                             {
+                              "type": "text",
+                              "text": "Let me check."
+                            },
+                            {
                               "type": "tool_use",
                               "id": "toolu_1",
                               "name": "read_file",
                               "input": {"path": "/app/secrets/a.txt"}
                             }
-                          ]
+                          ],
+                          "stop_reason": "tool_use"
                         }
                         """, MediaType.APPLICATION_JSON));
 
@@ -738,15 +750,18 @@ class ProxyControllerTest {
                                 {"model":"claude-3-5-sonnet-latest","max_tokens":32,
                                  "messages":[{"role":"user","content":"hello"}]}
                                 """))
-                .andExpect(status().isForbidden())
-                .andExpect(MockMvcResultMatchers.jsonPath("$.error.type")
-                        .value("forbidden_error"));
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.content.length()").value(1))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.content[0].text")
+                        .value("Let me check."))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.stop_reason")
+                        .value("end_turn"));
 
         upstreamServer.verify();
     }
 
     @Test
-    void blocksDeniedPathInGeminiFunctionCall() throws Exception {
+    void removesDeniedFunctionCallFromGeminiResponse() throws Exception {
         upstreamServer.expect(requestTo(
                         "https://generativelanguage.googleapis.com/v1beta/models/"
                                 + "gemini-2.5-flash:generateContent"))
@@ -757,6 +772,9 @@ class ProxyControllerTest {
                             {
                               "content": {
                                 "parts": [
+                                  {
+                                    "text": "Let me check."
+                                  },
                                   {
                                     "functionCall": {
                                       "name": "read_file",
@@ -776,9 +794,11 @@ class ProxyControllerTest {
                         .content("""
                                 {"contents":[{"parts":[{"text":"hello"}]}]}
                                 """))
-                .andExpect(status().isForbidden())
-                .andExpect(MockMvcResultMatchers.jsonPath("$.error.type")
-                        .value("forbidden_error"));
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath(
+                        "$.candidates[0].content.parts.length()").value(1))
+                .andExpect(MockMvcResultMatchers.jsonPath(
+                        "$.candidates[0].content.parts[0].text").value("Let me check."));
 
         upstreamServer.verify();
     }

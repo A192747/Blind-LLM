@@ -35,4 +35,10 @@ C:/Users/Alice/.ssh/id_rsa
 # A tool-call argument value or key is also denied when it is exactly a
 # directory name, for example {"directory": "secrets"} or
 # {"secrets": {"key": "value"}}. Ordinary prose such as "keep my secrets safe"
-# is not blocked, and request bodies are not inspected at all.
+# is not blocked.
+#
+# In client requests, denied paths and commands are replaced with [REDACTED]
+# after JSON parsing (in message text, system instructions and tool-call
+# arguments). The request is not rejected and the JSON stays valid. In responses,
+# a tool call that references a denied path is removed so the client cannot
+# execute it; ordinary assistant text is left untouched.

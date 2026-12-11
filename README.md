@@ -135,28 +135,35 @@ C:/keys/**
 - `**` пересекает границы папок, `*` и `?` — нет.
 - Пути с пробелами распознаются в JSON-значении целиком, а в тексте или
   shell-команде — если путь взят в кавычки: `cat "/opt/My App/secret.key"`.
-- Проверяются только аргументы tool-вызовов в ответах OpenAI, Anthropic и Gemini;
-  проверку можно выключить через `DENIED_PATHS_CHECK_TOOL_CALLS=false`. Тела
-  запросов и обычный текст ответа не проверяются: клиент присылает всю историю
-  вместе с результатами инструментов, поэтому упоминание `.env`, например в
-  выводе `ls -la`, иначе блокировало бы каждый следующий запрос сессии. Модель
-  также может написать «у меня нет доступа к .env» без 403.
+- Проверяются аргументы tool-вызовов в ответах OpenAI, Anthropic, Gemini и
+  Responses API. Если вызов ссылается на запрещённый путь, сам вызов удаляется
+  из ответа: для OpenAI `finish_reason` становится `stop`, для Anthropic
+  `stop_reason` — `end_turn`, чтобы клиент не ждал вызова, которого нет.
+  Обычный текст ответа не проверяется, поэтому модель может написать «у меня
+  нет доступа к .env». Проверку ответов можно выключить через
+  `DENIED_PATHS_CHECK_TOOL_CALLS=false`.
+- В запросах от клиента запрещённые пути и команды заменяются на `[REDACTED]`
+  после разбора JSON: в тексте сообщений, системных инструкциях и аргументах
+  tool-вызовов. Запрос при этом не отклоняется, а JSON остаётся валидным. Поэтому
+  история с упоминанием `.env`, например в выводе `ls -la`, не блокирует
+  следующий ход: запрещённый путь просто не уходит провайдеру. Текстовые тела
+  запросов очищаются так же.
 - Совпадение проверяется после нормализации: `\/`, `\\` и `\` считаются
   разделителями, `%2f`, `%5c`, `%2e` декодируются, `//` схлопываются, а `.` и
-  `..` разрешаются. Поэтому `src/../secrets/a.txt` и `C:\keys\a.pem` блокируются.
+  `..` разрешаются. Поэтому `src/../secrets/a.txt` и `C:\keys\a.pem` распознаются.
 - Обычное слово без слэшей не блокируется: «keep my secrets safe» разрешено.
   Границы сегментов строгие: `my_secrets/a.txt` не попадает под `**/secrets/**`.
   При этом значение или ключ в аргументах tool-вызова, целиком равный имени
-  папки, блокируется: `{"directory": "secrets"}`.
-- Ответ на запрет — HTTP 403 Forbidden с телом
-  `{"error":{"type":"forbidden_error","message":"..."}}`. Сам путь не попадает
-  ни в лог, ни в ответ.
+  папки, считается запрещённым: `{"directory": "secrets"}`.
+- HTTP 403 для запрещённых путей не используется: запросы очищаются, а
+  небезопасные tool-вызовы удаляются из ответа. Сам путь не попадает ни в лог,
+  ни в ответ.
 
 | Переменная | По умолчанию | Назначение |
 | --- | --- | --- |
 | `DENIED_PATHS_FILE_PATH` | пусто | UTF-8-файл правил; пусто — проверка выключена |
 | `DENIED_PATHS_CASE_SENSITIVE` | `false` | Учитывать регистр при матчинге |
-| `DENIED_PATHS_CHECK_TOOL_CALLS` | `true` | Проверять аргументы tool-вызовов в ответах |
+| `DENIED_PATHS_CHECK_TOOL_CALLS` | `true` | Удалять небезопасные tool-вызовы из ответов |
 
 Пример файла: [`denied-paths.example.txt`](denied-paths.example.txt).
 
@@ -334,7 +341,7 @@ OpenAI-совместимый тип провайдера, а не `ollama`.
 | `RULES_FILE_PATH` | да | Путь к UTF-8-файлу правил замены |
 | `DENIED_PATHS_FILE_PATH` | нет | UTF-8-файл запрещённых путей; пусто — проверка выключена |
 | `DENIED_PATHS_CASE_SENSITIVE` | нет | Учитывать регистр при матчинге, по умолчанию `false` |
-| `DENIED_PATHS_CHECK_TOOL_CALLS` | нет | Проверять tool-вызовы в ответах, по умолчанию `true` |
+| `DENIED_PATHS_CHECK_TOOL_CALLS` | нет | Удалять небезопасные tool-вызовы из ответов, по умолчанию `true` |
 | `SERVER_PORT` | нет | Порт прокси, по умолчанию `8080` |
 | `REQUEST_LOGGING_ENABLED` | нет | Включает access-лог запросов, по умолчанию `true` |
 | `JAVA_OPTS` | нет | Дополнительные JVM-опции в Docker-образе |
@@ -596,28 +603,35 @@ C:/keys/**
 - `**` crosses directory boundaries, `*` and `?` do not.
 - Paths with spaces are matched as one JSON value, or in text/shell commands when
   quoted: `cat "/opt/My App/secret.key"`.
-- Only tool-call arguments in OpenAI, Anthropic and Gemini responses are
-  checked; disable the check with `DENIED_PATHS_CHECK_TOOL_CALLS=false`. Request
-  bodies and ordinary assistant text are not inspected: the client resends the
-  whole history with tool results, so a mention of `.env`, for example in an
-  `ls -la` listing, would otherwise reject every later request of that session.
-  The model may also say it cannot access `.env` without a 403.
+- Tool-call arguments in OpenAI, Anthropic, Gemini and Responses API responses
+  are checked. If a call references a denied path, the call itself is removed
+  from the response: OpenAI `finish_reason` becomes `stop`, Anthropic
+  `stop_reason` becomes `end_turn`, so a client does not wait for a call that
+  will never arrive. Ordinary assistant text is not inspected, so the model may
+  say it cannot access `.env`. Disable response checks with
+  `DENIED_PATHS_CHECK_TOOL_CALLS=false`.
+- In a client request, denied paths and commands are replaced with `[REDACTED]`
+  after JSON parsing: in message text, system instructions and tool-call
+  arguments. The request is not rejected and the JSON stays valid. A history
+  that mentions `.env`, for example in an `ls -la` listing, therefore does not
+  block the next turn: the denied path simply never reaches the provider.
+  Plain-text request bodies are scrubbed the same way.
 - Candidates are normalized first: `\/`, `\\` and `\` are separators,
   `%2f`, `%5c` and `%2e` are decoded, repeated slashes collapse, and `.`/`..`
-  are resolved. `src/../secrets/a.txt` and `C:\keys\a.pem` are therefore blocked.
+  are resolved. `src/../secrets/a.txt` and `C:\keys\a.pem` are recognized.
 - A plain word without a slash is allowed: "keep my secrets safe" is fine.
   Segment boundaries are strict: `my_secrets/a.txt` does not match
   `**/secrets/**`. A tool-argument value or key that is exactly a directory name
-  is still blocked, for example `{"directory": "secrets"}`.
-- A block returns HTTP 403 Forbidden with
-  `{"error":{"type":"forbidden_error","message":"..."}}`. The path is not written
-  to logs or the response.
+  is treated as denied, for example `{"directory": "secrets"}`.
+- HTTP 403 is not used for denied paths: requests are scrubbed and unsafe
+  tool calls are removed from responses. The path is not written to logs or the
+  response.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DENIED_PATHS_FILE_PATH` | empty | UTF-8 rules file; empty disables the check |
 | `DENIED_PATHS_CASE_SENSITIVE` | `false` | Match letter case exactly |
-| `DENIED_PATHS_CHECK_TOOL_CALLS` | `true` | Check tool-call arguments in responses |
+| `DENIED_PATHS_CHECK_TOOL_CALLS` | `true` | Remove unsafe tool calls from responses |
 
 Example: [`denied-paths.example.txt`](denied-paths.example.txt).
 
@@ -801,7 +815,7 @@ the client.
 | `RULES_FILE_PATH` | yes | Path to the UTF-8 replacement rules file |
 | `DENIED_PATHS_FILE_PATH` | no | UTF-8 denied-paths file; empty disables the check |
 | `DENIED_PATHS_CASE_SENSITIVE` | no | Match letter case exactly, default `false` |
-| `DENIED_PATHS_CHECK_TOOL_CALLS` | no | Check tool calls in responses, default `true` |
+| `DENIED_PATHS_CHECK_TOOL_CALLS` | no | Remove unsafe tool calls from responses, default `true` |
 | `SERVER_PORT` | no | Proxy port, default `8080` |
 | `REQUEST_LOGGING_ENABLED` | no | Enables the per-request access log, default `true` |
 | `JAVA_OPTS` | no | Extra JVM options in the Docker image |

@@ -1,7 +1,6 @@
 package com.app.blindllm.web;
 
 import com.app.blindllm.service.InvalidPayloadException;
-import com.app.blindllm.service.PathAccessDeniedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -28,12 +27,6 @@ public class ApiExceptionHandler {
     @ExceptionHandler(InvalidTargetException.class)
     public ResponseEntity<Map<String, Object>> invalidTarget(InvalidTargetException exception) {
         return error(HttpStatus.BAD_REQUEST, "invalid_request_error", exception.getMessage());
-    }
-
-    @ExceptionHandler(PathAccessDeniedException.class)
-    public ResponseEntity<Map<String, Object>> pathAccessDenied(PathAccessDeniedException exception) {
-        // The guard has already logged the rule number without the matched path.
-        return error(HttpStatus.FORBIDDEN, "forbidden_error", exception.getMessage());
     }
 
     @ExceptionHandler(UpstreamRequestException.class)

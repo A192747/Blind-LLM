@@ -21,16 +21,16 @@ import java.util.UUID;
  * Applies replacement rules to request and response payloads without knowing
  * anything about a specific provider.
  *
- * <p>JSON bodies are traversed recursively over string values. Other text
- * responses, including SSE and NDJSON, are restored as one whole body. The
- * response is returned in a single piece rather than relayed incrementally.</p>
+ * <p>JSON bodies are traversed recursively over string values. SSE and NDJSON
+ * responses are processed frame by frame, so replacements and denied tool
+ * calls are handled there too. The response is returned in a single piece
+ * rather than relayed incrementally.</p>
  *
- * <p>Upstream responses are checked for tool calls that reference forbidden
- * files or directories before the reply reaches the client. Request bodies are
- * deliberately not inspected: they carry the whole conversation, including tool
- * output such as a directory listing, so a mere mention of a denied file would
- * otherwise reject every later turn of that session. The check only covers
- * tool-call arguments.</p>
+ * <p>Request history is scrubbed before it leaves the proxy: a forbidden path
+ * found in a message or tool call is replaced with {@code [REDACTED]} instead
+ * of rejecting the whole conversation. A response tool call that references a
+ * forbidden path is removed, so the client never executes it, while ordinary
+ * assistant text and the rest of the dialogue stay intact.</p>
  */
 @Service
 public class PayloadTransformer {
@@ -86,13 +86,18 @@ public class PayloadTransformer {
             }
 
             EditTracker edits = new EditTracker();
-            JsonNode transformed = transform(root, true, edits);
+            PathAccessGuard.RedactionResult redaction = pathAccessGuard.redactRequest(root);
+            if (redaction.changed()) {
+                edits.markEdited();
+            }
+            JsonNode transformed = transform(redaction.node(), true, edits);
             return new PreparedRequest(writeJson(transformed), clientRequestedStream, edits.edited());
         }
         if (isText(contentType)) {
             Charset charset = charset(contentType);
             String text = new String(body, charset);
-            String anonymized = replacementService.anonymize(text);
+            String redacted = pathAccessGuard.redactText(text);
+            String anonymized = replacementService.anonymize(redacted);
             return new PreparedRequest(
                     anonymized.getBytes(charset), false, !anonymized.equals(text));
         }
@@ -128,10 +133,17 @@ public class PayloadTransformer {
             if (root == null) {
                 return body;
             }
-            pathAccessGuard.checkResponseToolCalls(root);
-            return writeJson(transform(root, false));
+            JsonNode transformed = transform(root, false);
+            pathAccessGuard.sanitizeResponseToolCalls(transformed);
+            return writeJson(transformed);
         }
-        if (isText(contentType) || isNdjson(contentType)) {
+        if (isNdjson(contentType)) {
+            return deanonymizeFrames(body, contentType, false);
+        }
+        if (isEventStream(contentType)) {
+            return deanonymizeFrames(body, contentType, true);
+        }
+        if (isText(contentType)) {
             return deanonymizeText(body, contentType);
         }
         if (contentType == null && looksLikeJson(body)) {
@@ -143,8 +155,9 @@ public class PayloadTransformer {
                 return body;
             }
             if (root != null) {
-                pathAccessGuard.checkResponseToolCalls(root);
-                return writeJson(transform(root, false));
+                JsonNode transformed = transform(root, false);
+                pathAccessGuard.sanitizeResponseToolCalls(transformed);
+                return writeJson(transformed);
             }
         }
         return body;
@@ -424,6 +437,63 @@ public class PayloadTransformer {
         return replacementService.deanonymize(new String(body, charset)).getBytes(charset);
     }
 
+    /**
+     * Processes SSE or NDJSON one line at a time. Each JSON frame is restored
+     * and checked for denied tool calls; a line that is not JSON is restored
+     * as plain text so an upstream quirk does not break the stream.
+     */
+    private byte[] deanonymizeFrames(byte[] body, MediaType contentType, boolean sse) {
+        Charset charset = charset(contentType);
+        String text = new String(body, charset);
+        StringBuilder output = new StringBuilder(text.length());
+        for (String lineWithEnding : text.split("(?<=\\n)", -1)) {
+            String ending = "";
+            String line = lineWithEnding;
+            if (line.endsWith("\r\n")) {
+                ending = "\r\n";
+                line = line.substring(0, line.length() - 2);
+            } else if (line.endsWith("\n")) {
+                ending = "\n";
+                line = line.substring(0, line.length() - 1);
+            }
+            String processed = sse ? processSseLine(line) : processNdjsonLine(line);
+            output.append(processed).append(ending);
+        }
+        return output.toString().getBytes(charset);
+    }
+
+    private String processSseLine(String line) {
+        if (!line.startsWith("data:")) {
+            return line;
+        }
+        String rest = line.substring("data:".length());
+        String spacing = rest.startsWith(" ") ? " " : "";
+        String payload = spacing.isEmpty() ? rest : rest.substring(1);
+        if (payload.isBlank() || "[DONE]".equals(payload.strip())) {
+            return line;
+        }
+        return "data:" + spacing + deanonymizeJsonFrame(payload);
+    }
+
+    private String processNdjsonLine(String line) {
+        return line.isBlank() ? line : deanonymizeJsonFrame(line);
+    }
+
+    private String deanonymizeJsonFrame(String text) {
+        JsonNode root;
+        try {
+            root = jsonMapper.readTree(text);
+        } catch (RuntimeException exception) {
+            return replacementService.deanonymize(text);
+        }
+        if (root == null) {
+            return replacementService.deanonymize(text);
+        }
+        JsonNode transformed = transform(root, false);
+        pathAccessGuard.sanitizeResponseToolCalls(transformed);
+        return jsonMapper.writeValueAsString(transformed);
+    }
+
     private static boolean isEmpty(byte[] body) {
         return body == null || body.length == 0;
     }
@@ -444,6 +514,11 @@ public class PayloadTransformer {
         return "x-ndjson".equals(subtype)
                 || "ndjson".equals(subtype)
                 || "jsonl".equals(subtype);
+    }
+
+    private static boolean isEventStream(MediaType contentType) {
+        return contentType != null
+                && "event-stream".equals(contentType.getSubtype().toLowerCase(Locale.ROOT));
     }
 
     private static boolean isText(MediaType contentType) {
