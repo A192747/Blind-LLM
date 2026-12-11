@@ -39,6 +39,8 @@ out/
 ### Local configuration (may contain PII) ###
 rules.txt
 rules.local.txt
+denied-paths.txt
+denied-paths.local.txt
 .env
 
 ### CI runtime-image context ###

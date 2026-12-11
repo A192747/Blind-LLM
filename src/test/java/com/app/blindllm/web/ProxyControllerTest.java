@@ -46,10 +46,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class ProxyControllerTest {
 
     private static final Path RULES = createRules();
+    private static final Path DENIED_PATHS = createDeniedPaths();
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
         registry.add("rules.file-path", RULES::toString);
+        registry.add("denied-paths.file-path", DENIED_PATHS::toString);
+        registry.add("denied-paths.case-sensitive", () -> "false");
+        registry.add("denied-paths.check-tool-calls", () -> "true");
         registry.add("proxy.request-logging.enabled", () -> "true");
     }
 
@@ -69,6 +73,7 @@ class ProxyControllerTest {
     @AfterAll
     static void deleteRules() throws IOException {
         Files.deleteIfExists(RULES);
+        Files.deleteIfExists(DENIED_PATHS);
     }
 
     @Test
@@ -626,6 +631,201 @@ class ProxyControllerTest {
                         .value("{{REPLACED_1}}"));
     }
 
+    @Test
+    void redactsDeniedPathInRequestHistory() throws Exception {
+        upstreamServer.expect(requestTo("https://api.openai.com/v1/chat/completions"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().string(not(containsString(".env"))))
+                .andExpect(content().string(containsString("[REDACTED]")))
+                .andExpect(content().string(containsString("test.json")))
+                .andRespond(withSuccess("""
+                        {"choices":[{"message":{"role":"assistant","content":"Three."}}]}
+                        """, MediaType.APPLICATION_JSON));
+
+        mockMvc.perform(post("/api.openai.com/v1/chat/completions")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer openai-key")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"model":"gpt-4o-mini",
+                                 "messages":[
+                                   {"role":"user","content":"list the files"},
+                                   {"role":"tool","content":"total 24\\n-rw-rw-r-- 1 fun fun 20 .env\\ntest.json"}
+                                 ]}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.choices[0].message.content")
+                        .value("Three."));
+
+        upstreamServer.verify();
+    }
+
+    @Test
+    void stillReturns400ForInvalidJson() throws Exception {
+        mockMvc.perform(post("/api.openai.com/v1/chat/completions")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"path\":\"/app/secrets/a.txt\""))
+                .andExpect(status().isBadRequest())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.error.type")
+                        .value("invalid_request_error"));
+
+        upstreamServer.verify();
+    }
+
+    @Test
+    void removesDeniedToolCallFromOpenAiResponse() throws Exception {
+        upstreamServer.expect(requestTo("https://api.openai.com/v1/chat/completions"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("""
+                        {
+                          "id": "chatcmpl-3",
+                          "choices": [
+                            {
+                              "index": 0,
+                              "message": {
+                                "role": "assistant",
+                                "content": "Let me check.",
+                                "tool_calls": [
+                                  {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                      "name": "read_file",
+                                      "arguments": "{\\"path\\":\\"/app/secrets/a.txt\\"}"
+                                    }
+                                  }
+                                ]
+                              },
+                              "finish_reason": "tool_calls"
+                            }
+                          ]
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        mockMvc.perform(post("/api.openai.com/v1/chat/completions")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer openai-key")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"model":"gpt-4o-mini",
+                                 "messages":[{"role":"user","content":"hello"}]}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.choices[0].message.content")
+                        .value("Let me check."))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.choices[0].message.tool_calls")
+                        .doesNotExist())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.choices[0].finish_reason")
+                        .value("stop"));
+
+        upstreamServer.verify();
+    }
+
+    @Test
+    void removesDeniedToolUseFromAnthropicResponse() throws Exception {
+        upstreamServer.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("""
+                        {
+                          "type": "message",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Let me check."
+                            },
+                            {
+                              "type": "tool_use",
+                              "id": "toolu_1",
+                              "name": "read_file",
+                              "input": {"path": "/app/secrets/a.txt"}
+                            }
+                          ],
+                          "stop_reason": "tool_use"
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        mockMvc.perform(post("/api.anthropic.com/v1/messages")
+                        .header("x-api-key", "anthropic-key")
+                        .header("anthropic-version", "2023-06-01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"model":"claude-3-5-sonnet-latest","max_tokens":32,
+                                 "messages":[{"role":"user","content":"hello"}]}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.content.length()").value(1))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.content[0].text")
+                        .value("Let me check."))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.stop_reason")
+                        .value("end_turn"));
+
+        upstreamServer.verify();
+    }
+
+    @Test
+    void removesDeniedFunctionCallFromGeminiResponse() throws Exception {
+        upstreamServer.expect(requestTo(
+                        "https://generativelanguage.googleapis.com/v1beta/models/"
+                                + "gemini-2.5-flash:generateContent"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("""
+                        {
+                          "candidates": [
+                            {
+                              "content": {
+                                "parts": [
+                                  {
+                                    "text": "Let me check."
+                                  },
+                                  {
+                                    "functionCall": {
+                                      "name": "read_file",
+                                      "args": {"path": "/app/secrets/a.txt"}
+                                    }
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        mockMvc.perform(post("/generativelanguage.googleapis.com/v1beta/models/"
+                        + "gemini-2.5-flash:generateContent")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"contents":[{"parts":[{"text":"hello"}]}]}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath(
+                        "$.candidates[0].content.parts.length()").value(1))
+                .andExpect(MockMvcResultMatchers.jsonPath(
+                        "$.candidates[0].content.parts[0].text").value("Let me check."));
+
+        upstreamServer.verify();
+    }
+
+    @Test
+    void allowsAssistantTextThatMentionsADeniedPath() throws Exception {
+        upstreamServer.expect(requestTo("https://api.openai.com/v1/chat/completions"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("""
+                        {"choices":[{"message":{"role":"assistant",
+                          "content":"I cannot access /app/secrets/a.txt or .env."}}]}
+                        """, MediaType.APPLICATION_JSON));
+
+        mockMvc.perform(post("/api.openai.com/v1/chat/completions")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer openai-key")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"model":"gpt-4o-mini",
+                                 "messages":[{"role":"user","content":"hello"}]}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.choices[0].message.content")
+                        .value("I cannot access /app/secrets/a.txt or .env."));
+
+        upstreamServer.verify();
+    }
+
     private static Path createRules() {
         try {
             Path file = Files.createTempFile("blind-llm-rules-", ".txt");
@@ -634,6 +834,23 @@ class ProxyControllerTest {
                     Иван Петров
                     Мария Сидорова
                     secret@example.com
+                    """, StandardCharsets.UTF_8);
+            return file;
+        } catch (IOException exception) {
+            throw new UncheckedIOException(exception);
+        }
+    }
+
+    private static Path createDeniedPaths() {
+        try {
+            Path file = Files.createTempFile("blind-llm-denied-", ".txt");
+            Files.writeString(file, """
+                    # proxy test denied paths
+                    **/secrets/**
+                    **/.env
+                    **/*.pem
+                    /app/private/**
+                    C:/keys/**
                     """, StandardCharsets.UTF_8);
             return file;
         } catch (IOException exception) {

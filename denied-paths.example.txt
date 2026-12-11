@@ -1,0 +1,44 @@
+# Blind-llm denied path rules
+#
+# One glob per line, UTF-8. Blank lines and lines starting with "#" are ignored.
+# The file is read once at startup; restart the application to apply changes.
+#
+# A pattern ending with /** describes a directory (the directory itself and
+# everything below it). Every other pattern describes a file.
+#
+# Backslashes are accepted as separators, but forward slashes are preferred.
+# Matching is case-insensitive by default (DENIED_PATHS_CASE_SENSITIVE=false).
+#
+# Directory examples:
+**/secrets/**
+/app/private/**
+C:/keys/**
+# Relative forms are matched against both absolute and relative client paths:
+**/private/**
+#
+# A full path to one exact file works as is. It blocks only that file; add /** to
+# the parent directory if the whole folder must be blocked.
+/opt/app/data/private.key
+C:/Users/Alice/.ssh/id_rsa
+/opt/app/config/production.env
+#
+# File examples:
+**/.env
+**/.env.*
+**/*.pem
+**/id_rsa
+**/*.key
+#
+# Paths containing spaces work in a whole JSON value, and in text or shell
+# commands when quoted, for example: cat "/opt/My App/secret.key"
+#
+# A tool-call argument value or key is also denied when it is exactly a
+# directory name, for example {"directory": "secrets"} or
+# {"secrets": {"key": "value"}}. Ordinary prose such as "keep my secrets safe"
+# is not blocked.
+#
+# In client requests, denied paths and commands are replaced with [REDACTED]
+# after JSON parsing (in message text, system instructions and tool-call
+# arguments). The request is not rejected and the JSON stays valid. In responses,
+# a tool call that references a denied path is removed so the client cannot
+# execute it; ordinary assistant text is left untouched.

@@ -26,3 +26,12 @@ rules:
   # Path to a UTF-8 rules file. Rules are read once at startup and kept in memory.
   # Set RULES_FILE_PATH=/path/to/rules.txt before starting the application.
   file-path: ${RULES_FILE_PATH:}
+
+denied-paths:
+  # Optional path to a UTF-8 file with denied file/directory globs. The file is
+  # read once at startup and kept in memory. Leave empty to disable the check.
+  file-path: ${DENIED_PATHS_FILE_PATH:}
+  # Match letter case exactly. Keep false for Windows/macOS clients.
+  case-sensitive: ${DENIED_PATHS_CASE_SENSITIVE:false}
+  # Also block tool calls in LLM responses that reference denied paths.
+  check-tool-calls: ${DENIED_PATHS_CHECK_TOOL_CALLS:true}

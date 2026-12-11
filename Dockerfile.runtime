@@ -16,6 +16,8 @@ COPY --chown=app:app docker-context/app.jar /app/app.jar
 # Mount a rules file here (for example: -v "$PWD/rules.txt:/app/rules.txt:ro").
 # The application refuses to start when the file is missing, so PII cannot leak
 # simply because the rules were not configured.
+# Optionally mount a denied-paths file and set
+# DENIED_PATHS_FILE_PATH=/app/denied-paths.txt to block file-system paths.
 ENV RULES_FILE_PATH=/app/rules.txt \
     SERVER_PORT=8080
 

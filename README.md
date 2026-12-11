@@ -109,6 +109,64 @@ ivan.petrov@example.com
 Проверить загруженные правила можно через `GET /api/rules`; изменить их через API
 нельзя — единственный источник истины это файл.
 
+## Запрещённые файлы и папки
+
+Прокси может запрещать LLM доступ к выбранным файлам и папкам. Путь к файлу
+правил задаётся `DENIED_PATHS_FILE_PATH` (необязательна). Файл читается один раз
+при старте, UTF-8, правила хранятся в памяти. Если переменная не задана, проверка
+выключена; если задана, но файла нет — приложение не стартует.
+
+Формат — одна glob-строка на правило:
+
+```text
+**/secrets/**
+/app/private/**
+C:/keys/**
+**/.env
+**/.env.*
+**/*.pem
+**/id_rsa
+```
+
+- `/**` в конце означает папку (сама папка и всё внутри), остальные шаблоны —
+  файлы. Полный путь к конкретному файлу можно указать как есть:
+  `/opt/app/data/private.key` или `C:/Users/Alice/.ssh/id_rsa` — он заблокирует
+  именно этот файл, но не соседние. Чтобы закрыть всю папку, добавьте `/**`.
+- `**` пересекает границы папок, `*` и `?` — нет.
+- Пути с пробелами распознаются в JSON-значении целиком, а в тексте или
+  shell-команде — если путь взят в кавычки: `cat "/opt/My App/secret.key"`.
+- Проверяются аргументы tool-вызовов в ответах OpenAI, Anthropic, Gemini и
+  Responses API. Если вызов ссылается на запрещённый путь, сам вызов удаляется
+  из ответа: для OpenAI `finish_reason` становится `stop`, для Anthropic
+  `stop_reason` — `end_turn`, чтобы клиент не ждал вызова, которого нет.
+  Обычный текст ответа не проверяется, поэтому модель может написать «у меня
+  нет доступа к .env». Проверку ответов можно выключить через
+  `DENIED_PATHS_CHECK_TOOL_CALLS=false`.
+- В запросах от клиента запрещённые пути и команды заменяются на `[REDACTED]`
+  после разбора JSON: в тексте сообщений, системных инструкциях и аргументах
+  tool-вызовов. Запрос при этом не отклоняется, а JSON остаётся валидным. Поэтому
+  история с упоминанием `.env`, например в выводе `ls -la`, не блокирует
+  следующий ход: запрещённый путь просто не уходит провайдеру. Текстовые тела
+  запросов очищаются так же.
+- Совпадение проверяется после нормализации: `\/`, `\\` и `\` считаются
+  разделителями, `%2f`, `%5c`, `%2e` декодируются, `//` схлопываются, а `.` и
+  `..` разрешаются. Поэтому `src/../secrets/a.txt` и `C:\keys\a.pem` распознаются.
+- Обычное слово без слэшей не блокируется: «keep my secrets safe» разрешено.
+  Границы сегментов строгие: `my_secrets/a.txt` не попадает под `**/secrets/**`.
+  При этом значение или ключ в аргументах tool-вызова, целиком равный имени
+  папки, считается запрещённым: `{"directory": "secrets"}`.
+- HTTP 403 для запрещённых путей не используется: запросы очищаются, а
+  небезопасные tool-вызовы удаляются из ответа. Сам путь не попадает ни в лог,
+  ни в ответ.
+
+| Переменная | По умолчанию | Назначение |
+| --- | --- | --- |
+| `DENIED_PATHS_FILE_PATH` | пусто | UTF-8-файл правил; пусто — проверка выключена |
+| `DENIED_PATHS_CASE_SENSITIVE` | `false` | Учитывать регистр при матчинге |
+| `DENIED_PATHS_CHECK_TOOL_CALLS` | `true` | Удалять небезопасные tool-вызовы из ответов |
+
+Пример файла: [`denied-paths.example.txt`](denied-paths.example.txt).
+
 ## Требования
 
 - JDK 25. Gradle toolchain настроен на Java 25; при наличии сети Gradle скачает JDK
@@ -281,6 +339,9 @@ OpenAI-совместимый тип провайдера, а не `ollama`.
 | Переменная | Обязательна | Назначение |
 | --- | --- | --- |
 | `RULES_FILE_PATH` | да | Путь к UTF-8-файлу правил замены |
+| `DENIED_PATHS_FILE_PATH` | нет | UTF-8-файл запрещённых путей; пусто — проверка выключена |
+| `DENIED_PATHS_CASE_SENSITIVE` | нет | Учитывать регистр при матчинге, по умолчанию `false` |
+| `DENIED_PATHS_CHECK_TOOL_CALLS` | нет | Удалять небезопасные tool-вызовы из ответов, по умолчанию `true` |
 | `SERVER_PORT` | нет | Порт прокси, по умолчанию `8080` |
 | `REQUEST_LOGGING_ENABLED` | нет | Включает access-лог запросов, по умолчанию `true` |
 | `JAVA_OPTS` | нет | Дополнительные JVM-опции в Docker-образе |
@@ -302,6 +363,37 @@ docker run --rm -p 8080:8080 \
 запускает CI, приложение работает от непривилегированного пользователя. Файл
 правил монтируется только для чтения. Без него контейнер намеренно не стартует,
 чтобы PII не утекли из-за забытой конфигурации.
+
+Чтобы включить запрет путей, создайте свой файл правил и смонтируйте его
+(без `DENIED_PATHS_FILE_PATH` проверка выключена):
+
+```bash
+cat > my-denied-paths.txt <<'EOF'
+# Папки: сама папка и всё внутри
+**/secrets/**
+/app/private/**
+C:/keys/**
+
+# Конкретный файл по полному пути
+/opt/app/data/private.key
+C:/Users/Alice/.ssh/id_rsa
+
+# Файлы по имени
+**/.env
+**/*.pem
+EOF
+
+docker run --rm -p 8080:8080 \
+  -e RULES_FILE_PATH=/config/rules.txt \
+  -v "$PWD/rules.txt:/config/rules.txt:ro" \
+  -e DENIED_PATHS_FILE_PATH=/config/my-denied-paths.txt \
+  -v "$PWD/my-denied-paths.txt:/config/my-denied-paths.txt:ro" \
+  blind-llm
+```
+
+Файл монтируется только для чтения и перечитывается при старте контейнера, так
+что после правки правил перезапустите контейнер. Имя файла может быть любым:
+важна пара `DENIED_PATHS_FILE_PATH` (путь внутри контейнера) и `-v`.
 
 Логи пишутся в stdout:
 
@@ -484,6 +576,65 @@ Add every spelling or inflection you want to hide as its own line. See
 `GET /api/rules` returns the loaded rules. There are no mutation endpoints: the
 file is the single source of truth.
 
+### Denied files and directories
+
+The proxy can block LLM access to selected files and directories. The rules file
+path comes from `DENIED_PATHS_FILE_PATH` (optional). The UTF-8 file is read once
+at startup and kept in memory. An unset variable disables the check; a configured
+but missing file makes the application fail to start.
+
+One glob per line:
+
+```text
+**/secrets/**
+/app/private/**
+C:/keys/**
+**/.env
+**/.env.*
+**/*.pem
+**/id_rsa
+```
+
+- A trailing `/**` describes a directory (the directory itself and everything
+  below it); every other pattern describes a file. A full path to one file can
+  be written as is: `/opt/app/data/private.key` or
+  `C:/Users/Alice/.ssh/id_rsa` blocks exactly that file, not its neighbours.
+  Add `/**` to cover a whole directory.
+- `**` crosses directory boundaries, `*` and `?` do not.
+- Paths with spaces are matched as one JSON value, or in text/shell commands when
+  quoted: `cat "/opt/My App/secret.key"`.
+- Tool-call arguments in OpenAI, Anthropic, Gemini and Responses API responses
+  are checked. If a call references a denied path, the call itself is removed
+  from the response: OpenAI `finish_reason` becomes `stop`, Anthropic
+  `stop_reason` becomes `end_turn`, so a client does not wait for a call that
+  will never arrive. Ordinary assistant text is not inspected, so the model may
+  say it cannot access `.env`. Disable response checks with
+  `DENIED_PATHS_CHECK_TOOL_CALLS=false`.
+- In a client request, denied paths and commands are replaced with `[REDACTED]`
+  after JSON parsing: in message text, system instructions and tool-call
+  arguments. The request is not rejected and the JSON stays valid. A history
+  that mentions `.env`, for example in an `ls -la` listing, therefore does not
+  block the next turn: the denied path simply never reaches the provider.
+  Plain-text request bodies are scrubbed the same way.
+- Candidates are normalized first: `\/`, `\\` and `\` are separators,
+  `%2f`, `%5c` and `%2e` are decoded, repeated slashes collapse, and `.`/`..`
+  are resolved. `src/../secrets/a.txt` and `C:\keys\a.pem` are recognized.
+- A plain word without a slash is allowed: "keep my secrets safe" is fine.
+  Segment boundaries are strict: `my_secrets/a.txt` does not match
+  `**/secrets/**`. A tool-argument value or key that is exactly a directory name
+  is treated as denied, for example `{"directory": "secrets"}`.
+- HTTP 403 is not used for denied paths: requests are scrubbed and unsafe
+  tool calls are removed from responses. The path is not written to logs or the
+  response.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DENIED_PATHS_FILE_PATH` | empty | UTF-8 rules file; empty disables the check |
+| `DENIED_PATHS_CASE_SENSITIVE` | `false` | Match letter case exactly |
+| `DENIED_PATHS_CHECK_TOOL_CALLS` | `true` | Remove unsafe tool calls from responses |
+
+Example: [`denied-paths.example.txt`](denied-paths.example.txt).
+
 ### Requirements
 
 - JDK 25. The Gradle toolchain targets Java 25 and can download it through foojay
@@ -662,6 +813,9 @@ the client.
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `RULES_FILE_PATH` | yes | Path to the UTF-8 replacement rules file |
+| `DENIED_PATHS_FILE_PATH` | no | UTF-8 denied-paths file; empty disables the check |
+| `DENIED_PATHS_CASE_SENSITIVE` | no | Match letter case exactly, default `false` |
+| `DENIED_PATHS_CHECK_TOOL_CALLS` | no | Remove unsafe tool calls from responses, default `true` |
 | `SERVER_PORT` | no | Proxy port, default `8080` |
 | `REQUEST_LOGGING_ENABLED` | no | Enables the per-request access log, default `true` |
 | `JAVA_OPTS` | no | Extra JVM options in the Docker image |
@@ -683,6 +837,37 @@ The image has a JDK 25 build stage and a JRE 25 runtime stage. Tests run in CI,
 and the application runs as an unprivileged user. The rules file is mounted
 read-only. Without it the container intentionally refuses to start so PII cannot
 leak because of missing configuration.
+
+To enable path blocking, create your own rules file and mount it (without
+`DENIED_PATHS_FILE_PATH` the check is disabled):
+
+```bash
+cat > my-denied-paths.txt <<'EOF'
+# Directories: the directory itself and everything below
+**/secrets/**
+/app/private/**
+C:/keys/**
+
+# One exact file by full path
+/opt/app/data/private.key
+C:/Users/Alice/.ssh/id_rsa
+
+# Files by name
+**/.env
+**/*.pem
+EOF
+
+docker run --rm -p 8080:8080 \
+  -e RULES_FILE_PATH=/config/rules.txt \
+  -v "$PWD/rules.txt:/config/rules.txt:ro" \
+  -e DENIED_PATHS_FILE_PATH=/config/my-denied-paths.txt \
+  -v "$PWD/my-denied-paths.txt:/config/my-denied-paths.txt:ro" \
+  blind-llm
+```
+
+The file is mounted read-only and read at container startup, so restart the
+container after editing the rules. The file name is arbitrary: the important part
+is the `DENIED_PATHS_FILE_PATH` (path inside the container) and `-v` pair.
 
 Logs go to stdout:
 
